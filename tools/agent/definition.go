@@ -47,7 +47,7 @@ type AgentDefinition struct {
 
 	// 执行控制
 	PermissionMode string `json:"permissionMode,omitempty"` // 权限模式：acceptEdits / plan / bypassPermissions
-	MaxTurns       int    `json:"maxTurns,omitempty"`       // 最大对话轮数，0 表示默认 50
+	MaxTurns       int    `json:"maxTurns,omitempty"`       // 最大对话轮数，0 表示不限制
 	Background     bool   `json:"background,omitempty"`     // 是否强制后台运行
 
 	// 元数据
@@ -84,12 +84,12 @@ func (a *AgentDefinition) IsBuiltIn() bool {
 	return a.Source == SourceBuiltIn
 }
 
-// EffectiveMaxTurns 获取有效的最大轮数
+// EffectiveMaxTurns 获取有效的最大轮数；0 表示不限制
 func (a *AgentDefinition) EffectiveMaxTurns() int {
 	if a.MaxTurns > 0 {
 		return a.MaxTurns
 	}
-	return 50 // 默认值
+	return 0 // 默认不限制
 }
 
 // ---------- 运行时 Agent 实例 ----------

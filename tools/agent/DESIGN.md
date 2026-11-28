@@ -73,7 +73,7 @@ type AgentDefinition struct {
     Model           string      // "inherit" = 继承父Agent 的模型
 
     PermissionMode  string      // acceptEdits / plan / bypassPermissions
-    MaxTurns        int         // 最大对话轮数，0 = 默认 50
+    MaxTurns        int         // 最大对话轮数，0 = 不限制
     Background      bool        // 是否强制后台运行
 
     Color           string      // Agent 颜色标记

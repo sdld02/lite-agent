@@ -74,7 +74,7 @@ func (r *Runner) Run(ctx context.Context, def AgentDefinition, prompt string) (*
 	// 设置系统提示词
 	subAgent.SetSystemPrompt(def.SystemPrompt)
 
-	// 设置最大步数
+	// 设置最大步数（0 表示不限制）
 	subAgent.SetMaxSteps(def.EffectiveMaxTurns())
 
 	// 组装工具池（根据 Agent 定义过滤）

@@ -47,7 +47,7 @@ type SkillDefinition struct {
 	Context     SkillContext `json:"context,omitempty"`     // 执行模式：inline（默认）或 fork
 	Model       string       `json:"model,omitempty"`       // 可选：指定使用的模型
 	AgentType   string       `json:"agentType,omitempty"`   // fork 模式下的子 Agent 类型
-	MaxTurns    int          `json:"maxTurns,omitempty"`    // fork 模式下最大轮数，0 表示默认
+	MaxTurns    int          `json:"maxTurns,omitempty"`    // fork 模式下最大轮数，0 表示不限制
 	Tools       []string     `json:"tools,omitempty"`       // fork 模式下子 Agent 可用的工具
 	DisallowedTools []string `json:"disallowedTools,omitempty"` // fork 模式下禁止的工具
 
@@ -76,12 +76,12 @@ func (s *SkillDefinition) IsFork() bool {
 	return s.Context == ContextFork
 }
 
-// EffectiveMaxTurns 获取有效的最大轮数
+// EffectiveMaxTurns 获取有效的最大轮数；0 表示不限制
 func (s *SkillDefinition) EffectiveMaxTurns() int {
 	if s.MaxTurns > 0 {
 		return s.MaxTurns
 	}
-	return 50 // 默认值
+	return 0 // 默认不限制
 }
 
 // EffectiveModel 获取有效的模型名称

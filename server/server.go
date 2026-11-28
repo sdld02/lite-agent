@@ -38,7 +38,7 @@ type Server struct {
 	registry     *agentpkg.ToolRegistry
 	provider     agent.LLMProvider
 	systemPrompt string
-	maxSteps     int
+	maxSteps     int // 最大执行步数，0 表示不限制
 	maxConns     int
 	startTime    time.Time
 

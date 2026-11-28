@@ -5229,8 +5229,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="context" x="322.5" y="466" class="t-muted" font-size="9" text-anchor="middle">Bot API 长轮询</text>
         </g>
 
-        <g id="node-agent" data-node-id="agent" data-node-label="Agent 核心" tabindex="0" role="button" aria-label="聚焦Agent 核心，ReAct 循环 · 流式输出, Agent 运行时（单进程内）" aria-pressed="false" data-node-kind="backend" data-node-sublabel="ReAct 循环 · 流式输出" data-node-tag="MaxSteps 50" data-node-context="Agent 运行时（单进程内）">
-          <title>Agent 核心 · ReAct 循环 · 流式输出 · Agent 运行时（单进程内） · MaxSteps 50</title>
+        <g id="node-agent" data-node-id="agent" data-node-label="Agent 核心" tabindex="0" role="button" aria-label="聚焦Agent 核心，ReAct 循环 · 流式输出, Agent 运行时（单进程内）" aria-pressed="false" data-node-kind="backend" data-node-sublabel="ReAct 循环 · 流式输出" data-node-tag="MaxSteps 不限制" data-node-context="Agent 运行时（单进程内）">
+          <title>Agent 核心 · ReAct 循环 · 流式输出 · Agent 运行时（单进程内） · MaxSteps 不限制</title>
           <rect x="475" y="296" width="175" height="76" rx="6" class="c-mask"/>
           <rect x="475" y="296" width="175" height="76" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(481 302) scale(0.6875)">
@@ -5238,7 +5238,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           </g>
           <text data-node-label="" data-detail-anchor="" x="562.5" y="332" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Agent 核心</text>
         <text data-detail="context" x="562.5" y="348" class="t-muted" font-size="9" text-anchor="middle">ReAct 循环 · 流式输出</text>
-        <text data-detail="fine" x="562.5" y="364" class="t-backend" font-size="7" text-anchor="middle">MaxSteps 50</text>
+        <text data-detail="fine" x="562.5" y="364" class="t-backend" font-size="7" text-anchor="middle">MaxSteps 不限制</text>
         </g>
 
         <g id="node-llm" data-node-id="llm" data-node-label="LLM Provider" tabindex="0" role="button" aria-label="聚焦LLM Provider，OpenAI 兼容协议, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="OpenAI 兼容协议" data-node-tag="openai · deepseek · qwen …" data-node-context="架构组件">
@@ -5591,7 +5591,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Agent 核心</h3>
         </div>
         <ul>
-          <li>&bull; ReAct 循环，最多 50 步（MaxSteps）</li>
+          <li>&bull; ReAct 循环，默认不限步数（MaxSteps 可设上限）</li>
           <li>&bull; OpenAI 兼容协议，内置 openai / deepseek / moonshot / zhipu / qwen / ollama 预设</li>
           <li>&bull; 支持流式输出、推理内容展示与动态系统提示词构建</li>
         </ul>

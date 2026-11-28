@@ -120,7 +120,7 @@ type Agent struct {
 	tools        map[string]Tool
 	memory       []Message
 	systemPrompt string // 系统提示词
-	maxSteps     int    // 最大执行步数，防止无限循环
+	maxSteps     int    // 最大执行步数，0 或负数表示不限制
 }
 
 // NewAgent 创建新的 Agent
@@ -129,7 +129,7 @@ func NewAgent(provider LLMProvider) *Agent {
 		provider: provider,
 		tools:    make(map[string]Tool),
 		memory:   make([]Message, 0),
-		maxSteps: 50,
+		maxSteps: 0, // 默认不限制执行步数
 	}
 }
 
@@ -143,7 +143,7 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 	a.systemPrompt = prompt
 }
 
-// SetMaxSteps 设置最大执行步数
+// SetMaxSteps 设置最大执行步数；steps <= 0 表示不限制（默认行为）
 func (a *Agent) SetMaxSteps(steps int) {
 	a.maxSteps = steps
 }
@@ -169,8 +169,15 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	// 构建消息列表（包含系统提示词）
 	messages := a.buildMessages("")
 
-	// 循环执行
-	for i := 0; i < a.maxSteps; i++ {
+	// 循环执行（maxSteps <= 0 时不限制步数）
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if a.maxSteps > 0 && i >= a.maxSteps {
+			return "", fmt.Errorf("达到最大执行步数 %d，可能存在循环", a.maxSteps)
+		}
+
 		// 获取 LLM 响应
 		response, err := a.provider.Chat(ctx, messages, a.getToolDefinitions())
 		if err != nil {
@@ -198,8 +205,6 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		// 没有工具调用，返回最终结果
 		return response.Content, nil
 	}
-
-	return "", fmt.Errorf("达到最大执行步数 %d，可能存在循环", a.maxSteps)
 }
 
 // RunStream 以流式模式运行 Agent，所有事件通过统一 handler 回调
@@ -215,7 +220,15 @@ func (a *Agent) RunStream(ctx context.Context, userInput string, handler StreamE
 	}
 	messages := a.buildMessages("")
 
-	for i := 0; i < a.maxSteps; i++ {
+	// 循环执行（maxSteps <= 0 时不限制步数）
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if a.maxSteps > 0 && i >= a.maxSteps {
+			return "", fmt.Errorf("达到最大执行步数 %d，可能存在循环", a.maxSteps)
+		}
+
 		response, err := sp.ChatStream(ctx, messages, a.getToolDefinitions(), handler)
 		if err != nil {
 			return "", fmt.Errorf("LLM 流式调用失败: %w", err)
@@ -242,8 +255,6 @@ func (a *Agent) RunStream(ctx context.Context, userInput string, handler StreamE
 
 		return response.Content, nil
 	}
-
-	return "", fmt.Errorf("达到最大执行步数 %d，可能存在循环", a.maxSteps)
 }
 
 // getToolDefinitions 获取工具定义列表

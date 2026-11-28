@@ -212,7 +212,7 @@ type Agent struct {
     tools        map[string]Tool    // 可用工具集合
     memory       []Message          // 对话记忆
     systemPrompt string             // 系统提示词
-    maxSteps     int                // 最大执行步数
+    maxSteps     int                // 最大执行步数（0 表示不限制）
 }
 ```
 

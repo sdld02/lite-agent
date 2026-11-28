@@ -305,7 +305,7 @@ func main() {
 
 	// 创建 Agent
 	ag := agent.NewAgent(providerCfg)
-	ag.SetMaxSteps(50)
+	// 不设置步数上限（Agent 默认不限制执行步数）
 
 	// 创建工具注册表（子Agent系统需要）
 	registry := tools.NewToolRegistry()
@@ -385,7 +385,7 @@ func main() {
 		// 注：agent 子Agent工具需要独立的 registry，在 handler 中为每个连接创建
 
 		// 创建 WebSocket 服务（注册表用于子 Agent 工具）
-		srv := server.NewServer(effServerAddr, store, registry, providerCfg, finalPrompt, 50, toolFactories, taskMgr)
+		srv := server.NewServer(effServerAddr, store, registry, providerCfg, finalPrompt, 0, toolFactories, taskMgr)
 		// 注入配置存储：Web 面板修改的配置将回写到 config.json
 		srv.SetConfigStore(cfgStore)
 
@@ -483,7 +483,6 @@ func main() {
 		botInstance, err := bot.New(bot.Config{
 			Token:        botToken,
 			SystemPrompt: finalPrompt,
-			MaxSteps:     50,
 			Registry:     registry,
 			ProviderCfg:  providerCfg,
 		})

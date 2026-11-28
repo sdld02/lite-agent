@@ -29,7 +29,7 @@ type ToolFactory func() agent.Tool
 type Config struct {
 	Token        string                 // Bot Token
 	SystemPrompt string                 // 系统提示词
-	MaxSteps     int                    // 最大执行步数
+	MaxSteps     int                    // 最大执行步数，0 表示不限制
 	Registry     *agentpkg.ToolRegistry // 工具注册表（用于子 Agent 工具）
 	ProviderCfg  agent.LLMProvider      // LLM Provider
 }
