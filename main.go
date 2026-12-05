@@ -391,6 +391,8 @@ func main() {
 		srv := server.NewServer(effServerAddr, store, registry, providerCfg, finalPrompt, 0, toolFactories, taskMgr)
 		// 注入配置存储：Web 面板修改的配置将回写到 config.json
 		srv.SetConfigStore(cfgStore)
+		// 提问等待超时（0 表示不超时；超时后自动跳过提问并继续执行）
+		srv.SetQuestionTimeout(time.Duration(cfg.Runtime.QuestionTimeoutMs) * time.Millisecond)
 
 		// both 模式：若配置启用了 Telegram，则自动拉起
 		autoTelegram := cfg.Telegram.Enabled && cfg.Telegram.Token != ""
@@ -605,8 +607,8 @@ func main() {
 	reader := bufio.NewReader(os.Stdin)
 	ctx := context.Background()
 
-	// CLI 模式的 QuestionHandler：从 stdin 读取答案
-	ctx = tools.SetQuestionHandler(ctx, func(questions []tools.Question) (map[string]string, error) {
+	// CLI 模式的 QuestionHandler：从 stdin 读取答案（阻塞式，作答期间可通过 Ctrl+C 中断）
+	ctx = tools.SetQuestionHandler(ctx, func(ctx context.Context, questions []tools.Question) (map[string]string, error) {
 		fmt.Printf("\n📋 %s 正在向您提问：\n", agent.DisplayName())
 		fmt.Println(strings.Repeat("─", 60))
 		for i, q := range questions {

@@ -732,6 +732,11 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
 }
 .q-navigation .btn-back { background:var(--surface-hover); color:var(--text-secondary); }
 .q-navigation .btn-back:hover { background:var(--surface-raised); color:var(--text); }
+.q-navigation .btn-cancel {
+  background:transparent; color:var(--text-muted);
+  border:1px solid var(--border); margin-right:auto;
+}
+.q-navigation .btn-cancel:hover { color:var(--error); border-color:rgba(248,113,113,0.4); }
 .q-navigation .btn-next, .q-navigation .btn-submit {
   background:linear-gradient(135deg, var(--accent) 0%, #6880e8 100%);
   color:#fff; margin-left:auto;
@@ -973,8 +978,30 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
 
   var streamStates = {};
   var pendingMessages = {};
-  var STREAM_TIMEOUT_MS = 300000;
+  // 空闲超时：只在「长时间无任何事件」时判定失联，而非总时长限制。
+  // 任何事件（content/reasoning/tool_call/ask_question…）到达即重置。
+  var STREAM_IDLE_TIMEOUT_MS = 120000;
   var streamTimers = {};
+
+  // armStreamWatchdog 装配/重置空闲看门狗
+  // 等待用户回答提问期间不武装看门狗（此时服务端可能在等任意长时间）
+  function armStreamWatchdog(sessionId) {
+    if (streamTimers[sessionId]) { clearTimeout(streamTimers[sessionId]); delete streamTimers[sessionId]; }
+    if (questionStates[sessionId]) return;
+    var ss = getStreamState(sessionId);
+    if (!ss.streaming) return;
+    streamTimers[sessionId] = setTimeout(function () {
+      var cur = getStreamState(sessionId);
+      if (!cur.streaming) return;
+      console.warn('Stream idle timeout, session:', sessionId);
+      finishStream(sessionId, null, '与服务端的连接长时间无响应，请重试');
+    }, STREAM_IDLE_TIMEOUT_MS);
+  }
+
+  // touchStream 收到任何服务端事件时调用，重置空闲计时
+  function touchStream(sessionId) {
+    armStreamWatchdog(sessionId);
+  }
 
   var tgState = {
     token: localStorage.getItem('lite_agent_tg_token') || '',
@@ -1073,6 +1100,11 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     }
     if (s && s.serverSessionId && s.messages.length === 0 && s.messageCount > 0) {
       sendWS({ type: 'load_session', session_id: s.serverSessionId });
+    }
+    // 切回存在未回答提问的会话时重新挂载卡片
+    if (s && questionStates[s.id]) {
+      mountQuestionCard(s.id);
+      startQuestionTicker();
     }
     if (s && s.serverSessionId) {
       requestTasks(s.serverSessionId);
@@ -1467,27 +1499,35 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
           }
         }
         requestTasks();
+        // 重连后若服务端仍有未回答的提问，直接恢复卡片
+        if (msg.questions && msg.questions.length) {
+          var cs = getActiveSession();
+          if (cs) showQuestion(cs.id, msg.questions, msg.question_id, msg.expires_at, msg.created_at);
+        }
         break;
 
       case 'content':
-        if (targetSession) appendContent(targetSession.id, msg.content);
+        if (targetSession) { touchStream(targetSession.id); appendContent(targetSession.id, msg.content); }
         break;
       case 'reasoning':
-        if (targetSession) appendReasoning(targetSession.id, msg.content);
+        if (targetSession) { touchStream(targetSession.id); appendReasoning(targetSession.id, msg.content); }
         break;
       case 'tool_call':
-        if (targetSession) appendToolCall(targetSession.id, msg.tool_call);
+        if (targetSession) { touchStream(targetSession.id); appendToolCall(targetSession.id, msg.tool_call); }
         break;
       case 'tool_call_progress':
-        if (targetSession) updateToolCallProgress(targetSession.id, msg.tool_call_progress);
+        if (targetSession) { touchStream(targetSession.id); updateToolCallProgress(targetSession.id, msg.tool_call_progress); }
         break;
       case 'tool_result':
-        if (targetSession) updateToolResult(targetSession.id, msg.result);
+        if (targetSession) { touchStream(targetSession.id); updateToolResult(targetSession.id, msg.result); }
         break;
       case 'ask_question':
         if (targetSession && msg.questions) {
-          showQuestion(targetSession.id, msg.questions);
+          showQuestion(targetSession.id, msg.questions, msg.question_id, msg.expires_at, msg.created_at);
         }
+        break;
+      case 'question_cleared':
+        if (targetSession) handleQuestionCleared(targetSession.id, msg);
         break;
       case 'done':
         if (targetSession) finishStream(targetSession.id, msg.response, null);
@@ -1551,6 +1591,11 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
           renderSessions();
           if (sl.id === state.activeSessionId) renderMessages();
           requestTasks(sl.serverSessionId);
+        }
+        // 会话中存在未回答的提问（如刷新页面后）：恢复卡片以便继续回答
+        if (msg.questions && msg.questions.length) {
+          var qTarget = targetSession || getActiveSession();
+          if (qTarget) showQuestion(qTarget.id, msg.questions, msg.question_id, msg.expires_at, msg.created_at);
         }
         break;
 
@@ -2018,6 +2063,13 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
   window.stopStreaming = function() {
     var s = getActiveSession();
     if (!s) return;
+
+    // 提问等待中：收敛到 cancelActiveQuestion，避免两处取消逻辑分叉
+    if (getActiveQuestion()) {
+      window.cancelActiveQuestion();
+      return;
+    }
+
     var ss = streamStates[s.id];
     if (ss && ss.streaming) {
       stopSessionStreaming(s.id);
@@ -2029,19 +2081,18 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     var sendBtn = document.getElementById('send-btn');
     var stopBtn = document.getElementById('stop-btn');
     var streaming = isActiveStreaming();
-    if (streaming) {
-      sendBtn.style.display = 'none';
-      stopBtn.style.display = 'block';
-    } else {
-      sendBtn.style.display = 'block';
-      stopBtn.style.display = 'none';
-    }
     var pending = !!getActiveQuestion();
-    sendBtn.disabled = streaming || pending;
+
+    // 提问等待期间输入框保持可用：可直接输入自然语言作答
+    sendBtn.style.display = 'block';
+    sendBtn.disabled = streaming;
+    stopBtn.style.display = (streaming || pending) ? 'block' : 'none';
+    stopBtn.title = pending && !streaming ? '取消该提问' : '停止生成';
+    stopBtn.textContent = (pending && !streaming) ? '取消提问' : '停止';
     var inputEl = document.getElementById('input');
     if (inputEl) {
       inputEl.placeholder = pending
-        ? '请先回答上方的问题…'
+        ? '可直接输入自然语言回答，也可点选上方选项…'
         : '输入消息，Enter 发送，Shift+Enter 换行...';
     }
   }
@@ -2049,6 +2100,7 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
   // ========== ASK USER QUESTION（内联卡片，仅展示，不写入消息数据） ==========
   // 待回答问题按会话保存在内存中，不进入 session.messages
   var questionStates = {};
+  var questionTicker = null;
 
   function getActiveQuestion() {
     if (!questionStates) return null;
@@ -2057,23 +2109,124 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     return questionStates[s.id] || null;
   }
 
-  function showQuestion(sessionId, questions) {
+  // showQuestion 展示提问卡片
+  // questionId 为服务端生成的提问标识，回答问题时会回传用于匹配
+  // expiresAt 为过期时间（RFC3339，空表示不超时）
+  // createdAt 为提问创建时间（RFC3339）：刷新/重连后用服务端时间计算已等待时长，避免重新计时
+  function showQuestion(sessionId, questions, questionId, expiresAt, createdAt) {
     questionStates[sessionId] = {
       sessionId: sessionId,
+      questionId: questionId || '',
+      expiresAt: expiresAt || '',
+      createdAt: parseServerTime(createdAt),
       questions: questions,
       currentIdx: 0,
       answers: {},
       customText: {}
     };
+    // 等待回答期间：暂停空闲看门狗，并结束「正在流式输出」的外观
+    if (streamTimers[sessionId]) { clearTimeout(streamTimers[sessionId]); delete streamTimers[sessionId]; }
+    pauseStreamAppearance(sessionId);
     if (isSessionVisible(sessionId)) mountQuestionCard(sessionId);
+    startQuestionTicker();
     updateSendButton();
+  }
+
+  // parseServerTime 解析服务端 RFC3339 时间，失败时回退当前时间
+  function parseServerTime(value) {
+    if (!value) return Date.now();
+    var ms = Date.parse(value);
+    if (isNaN(ms)) return Date.now();
+    // 防止服务端与本地时钟偏差导致出现负数等待时长
+    return Math.min(ms, Date.now());
+  }
+
+  // cancelActiveQuestion 主动取消当前提问（服务端会回填占位结果，会话不卡死）
+  window.cancelActiveQuestion = function() {
+    var qs = getActiveQuestion();
+    if (!qs) return;
+    var s = getSessionById(qs.sessionId);
+    if (s && s.serverSessionId) {
+      sendWS({ type: 'cancel', session_id: s.serverSessionId });
+    }
+    clearQuestion(qs.sessionId);
+    var ss = getStreamState(qs.sessionId);
+    ss.streaming = false;
+    toast('已取消该提问');
+    updateSendButton();
+  };
+
+  // pauseStreamAppearance 暂停流式外观但保留已渲染内容（用于提问等待）
+  function pauseStreamAppearance(sessionId) {
+    var ss = getStreamState(sessionId);
+    removeEl(ss.cursorEl);
+    ss.cursorEl = null;
+    removeEl(ss.progressEl);
+    ss.progressEl = null;
+    ss.streaming = false;
+    ss.rafPending = false;
+    ss.msgIdx = -1;
+    ss.containerEl = null;
+    ss.segEls = [];
   }
 
   function clearQuestion(sessionId) {
     delete questionStates[sessionId];
     var el = document.getElementById('q-inline');
     if (el && el.parentNode) el.parentNode.removeChild(el);
+    if (Object.keys(questionStates).length === 0) stopQuestionTicker();
     updateSendButton();
+  }
+
+  // handleQuestionCleared 服务端通知提问已结束（已回答/已过期/已取消/无提问）
+  function handleQuestionCleared(sessionId, msg) {
+    var qs = questionStates[sessionId];
+    // 忽略旧提问的清理消息，避免误删当前卡片
+    if (qs && msg.question_id && qs.questionId && msg.question_id !== qs.questionId) return;
+
+    var reason = msg.reason || '';
+    if (reason === 'none') return; // 查询结果：当前无待回答提问
+
+    if (qs) clearQuestion(sessionId);
+
+    if (reason === 'expired') {
+      toast('提问已超时未被回答，Agent 已自动跳过并继续执行', 'error');
+    } else if (reason === 'cancelled') {
+      toast('提问已取消');
+    }
+
+    // 服务端会（或已经）继续执行，前端回到「执行中」状态
+    if (reason === 'answered' || reason === 'expired') {
+      var ss = getStreamState(sessionId);
+      if (!ss.streaming) {
+        ss.streaming = true;
+        armStreamWatchdog(sessionId);
+      }
+    }
+    updateSendButton();
+  }
+
+  // startQuestionTicker / stopQuestionTicker 只刷新「已等待时长」文本，不重建卡片
+  function startQuestionTicker() {
+    if (questionTicker) return;
+    questionTicker = setInterval(function () {
+      var s = getActiveSession();
+      var qs = s ? questionStates[s.id] : null;
+      var el = document.getElementById('q-elapsed');
+      if (!qs || !el) return;
+      el.textContent = formatElapsed(Date.now() - qs.createdAt);
+    }, 1000);
+  }
+
+  function stopQuestionTicker() {
+    if (questionTicker) { clearInterval(questionTicker); questionTicker = null; }
+  }
+
+  function formatElapsed(ms) {
+    var sec = Math.max(0, Math.floor(ms / 1000));
+    if (sec < 60) return sec + ' 秒';
+    var min = Math.floor(sec / 60);
+    return min + ' 分 ' + (sec % 60) + ' 秒';
   }
 
   function buildQuestionCardHtml(qs) {
@@ -2134,7 +2287,7 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
 
     var typeHint = isMulti ? '（可多选）' : '（单选）';
 
-    var navHtml = '';
+    var navHtml = '<button class="btn-cancel" onclick="cancelActiveQuestion()">取消提问</button>';
     if (qs.questions.length > 1) {
       navHtml += '<button class="btn-back" onclick="navigateQuestion(-1)"' + (qs.currentIdx === 0 ? ' style="visibility:hidden"' : '') + '>上一题</button>';
     }
@@ -2147,7 +2300,7 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     return '<div class="msg question-inline" id="q-inline">' +
       '<div class="question-card">' +
       '<h2><span class="q-icon">📋</span> 需要你的选择</h2>' +
-      '<div class="q-subtitle"><span class="q-waiting-dot"></span>Agent 正在等待你的回答，可先滚动查看上方上下文</div>' +
+      '<div class="q-subtitle"><span class="q-waiting-dot"></span>Agent 正在等待你的回答（已等待 <span id="q-elapsed">' + formatElapsed(Date.now() - qs.createdAt) + '</span>），也可直接在下方输入框用自然语言回答</div>' +
       (qs.questions.length > 1 ? '<div class="q-progress">' + progressHtml + '</div>' : '') +
       '<div class="q-block">' +
       '<span class="q-header">' + escHtml(q.header) + '</span>' +
@@ -2316,9 +2469,16 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
 
     var s = getSessionById(qs.sessionId);
     var serverSid = (s && s.serverSessionId) ? s.serverSessionId : '';
-    sendWS({ type: 'answer_question', session_id: serverSid, answers: finalAnswers });
+    // 回传 question_id，服务端据此校验答案是否属于当前提问
+    sendWS({ type: 'answer_question', session_id: serverSid, question_id: qs.questionId || '', answers: finalAnswers });
 
     clearQuestion(qs.sessionId);
+
+    // 服务端会从暂停点继续执行，前端恢复「执行中」状态并重新武装空闲看门狗
+    var ss = getStreamState(qs.sessionId);
+    ss.streaming = true;
+    armStreamWatchdog(qs.sessionId);
+    updateSendButton();
   }
 
   // ========== USER INPUT ==========
@@ -2348,14 +2508,10 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     var text = input.value.trim();
     if (!text) return;
 
-    if (isActiveStreaming()) return;
+    // 提问等待中：允许直接输入自然语言作答（服务端会把它作为该提问的答案）
+    var activeQuestion = getActiveQuestion();
 
-    // 有未回答的问题时，先把用户带回问题卡片，避免打断阻塞中的 Agent
-    if (getActiveQuestion()) {
-      var qCard = document.getElementById('q-inline');
-      if (qCard) qCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
-    }
+    if (!activeQuestion && isActiveStreaming()) return;
 
     input.value = '';
     input.style.height = 'auto';
@@ -2366,6 +2522,33 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
 
     var s = getActiveSession();
     if (!s) return;
+
+    // 作答场景：把用户输入作为自定义答案提交，保持与选项提交同一交互路径
+    if (activeQuestion) {
+      var finalAnswers = {};
+      for (var qi = 0; qi < activeQuestion.questions.length; qi++) {
+        finalAnswers[activeQuestion.questions[qi].question] = text;
+      }
+      var serverSid = s.serverSessionId || '';
+      sendWS({ type: 'answer_question', session_id: serverSid, question_id: activeQuestion.questionId || '', answers: finalAnswers });
+
+      // 本地记录为一条用户消息，保持对话记录完整
+      s.messages.push({ role: 'user', content: '↩ 回答：' + text, reasoning: '', toolCalls: [] });
+      s.messageCount = s.messages.length;
+      s.preview = text.slice(0, 50);
+      clearQuestion(s.id);
+
+      var qss = getStreamState(s.id);
+      qss.streaming = true;
+      armStreamWatchdog(s.id);
+      renderMessages();
+      renderSessions();
+      updateSendButton();
+      messagesPinned = true;
+      scrollToBottom();
+      return;
+    }
+
     s.messages.push({ role: 'user', content: text, reasoning: '', toolCalls: [] });
     s.messageCount = s.messages.length;
     s.preview = text.slice(0, 50);
@@ -2374,14 +2557,8 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     var ss = getStreamState(s.id);
     ss.streaming = true;
 
-    if (streamTimers[s.id]) clearTimeout(streamTimers[s.id]);
-    streamTimers[s.id] = setTimeout(function() {
-      var ss2 = getStreamState(s.id);
-      if (ss2.streaming) {
-        console.warn('Streaming timeout, auto-reset for session:', s.id);
-        finishStream(s.id, null, '响应超时，请重试');
-      }
-    }, STREAM_TIMEOUT_MS);
+    // 空闲看门狗：有事件到达会不断重置，不会因总时长限制而误判超时
+    armStreamWatchdog(s.id);
 
     renderMessages();
     renderSessions();

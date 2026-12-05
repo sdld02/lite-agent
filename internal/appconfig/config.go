@@ -56,6 +56,10 @@ type RuntimeConfig struct {
 	// DisplayName 对外展示名称，出现在 CLI 横幅与提示语、Web 控制面板、
 	// Telegram 欢迎语以及部分工具描述中（默认 lite-agent）
 	DisplayName string `json:"displayName"`
+	// QuestionTimeoutMs 提问等待用户回答的超时时间（毫秒）
+	// 0 或负数表示不超时（默认）；超时后将自动跳过该提问并继续执行，
+	// 避免会话卡片永久挂起
+	QuestionTimeoutMs int `json:"questionTimeoutMs,omitempty"`
 }
 
 // ServerConfig WebSocket 服务配置
@@ -115,10 +119,11 @@ func Default(homeDir string) *Config {
 	return &Config{
 		Version: CurrentVersion,
 		Runtime: RuntimeConfig{
-			Mode:        ModeCLI,
-			WorkDir:     "",
-			Instance:    "default",
-			DisplayName: DefaultDisplayName,
+			Mode:              ModeCLI,
+			WorkDir:           "",
+			Instance:          "default",
+			DisplayName:       DefaultDisplayName,
+			QuestionTimeoutMs: 0, // 默认不超时：提问不再阻塞后台资源，无需强制超时
 		},
 		Server: ServerConfig{
 			Enabled: false,
@@ -166,6 +171,9 @@ func Load(path, homeDir string) (*Config, error) {
 	}
 	if cfg.Runtime.DisplayName == "" {
 		cfg.Runtime.DisplayName = DefaultDisplayName
+	}
+	if cfg.Runtime.QuestionTimeoutMs < 0 {
+		cfg.Runtime.QuestionTimeoutMs = 0
 	}
 	if cfg.Log.File == "" {
 		cfg.Log.File = filepath.Join(LogDir(homeDir), "lite-agent.log")

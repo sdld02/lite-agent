@@ -172,7 +172,7 @@ sudo ./bin/lite-agent service install --level=system
 ```json
 {
   "version": 1,
-  "runtime": { "mode": "both", "workDir": "/path/to/your/project", "instance": "default", "displayName": "lite-agent" },
+  "runtime": { "mode": "both", "workDir": "/path/to/your/project", "instance": "default", "displayName": "lite-agent", "questionTimeoutMs": 0 },
   "server":  { "enabled": true, "addr": "127.0.0.1:9090" },
   "network": { "proxy": "" },
   "llm":     { "provider": "deepseek", "apiKey": "sk-xxx", "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat" },
@@ -183,6 +183,7 @@ sudo ./bin/lite-agent service install --level=system
 
 - `runtime.mode`：`server`（仅 WebSocket）/ `telegram`（仅 Bot）/ `both`（单进程同时托管）
 - `runtime.displayName`：助手对外展示名称（默认 `lite-agent`），作用于 CLI 启动横幅与提示语、Web 控制面板标题与欢迎页、Telegram 欢迎语、子 Agent 提示词以及部分工具描述。仅影响展示，不影响服务名 `lite-agent`（launchd/systemd 标识）与配置目录
+- `runtime.questionTimeoutMs`：提问（`ask_user_question`）等待用户回答的超时时间（毫秒），默认 `0` 表示永不超时。设置为正数时，超时后会自动跳过该提问、回填“用户未回答”并让 Agent 自行继续执行，避免会话卡在等待状态。提问不再阻塞后台 goroutine，因此默认无需超时；仅当你希望强制推进时再设置
 - 配置优先级：命令行参数 > 环境变量 > config.json > 内置默认
 - Web 控制面板中修改的 LLM / Telegram 配置会自动回写到 config.json
 - `server.addr` 默认仅本机 `127.0.0.1:9090`；如需远程访问请走 SSH 隧道或反向代理

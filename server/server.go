@@ -41,7 +41,9 @@ type Server struct {
 	systemPrompt string
 	maxSteps     int // 最大执行步数，0 表示不限制
 	maxConns     int
-	startTime    time.Time
+	// questionTimeout 提问等待用户回答的超时时间，0 表示不超时
+	questionTimeout time.Duration
+	startTime       time.Time
 
 	// LLM 配置（可在运行时通过 WebSocket 修改）
 	llmCfgMu  sync.RWMutex
@@ -59,12 +61,12 @@ type Server struct {
 	upgrader websocket.Upgrader
 
 	// Telegram Bot 管理
-	tgBot        *bot.Bot
-	tgBotMu      sync.Mutex
-	tgBotCancel  context.CancelFunc
-	tgBotToken   string // 存储的 Bot Token（用于重启）
-	tgBotStatus  string // "stopped", "running", "error"
-	tgBotError   string
+	tgBot         *bot.Bot
+	tgBotMu       sync.Mutex
+	tgBotCancel   context.CancelFunc
+	tgBotToken    string // 存储的 Bot Token（用于重启）
+	tgBotStatus   string // "stopped", "running", "error"
+	tgBotError    string
 	tgBotUsername string
 
 	// 用户主目录（用于写入用户级 MCP 配置）
@@ -121,6 +123,19 @@ func NewServer(addr string, store *session.Store, registry *agentpkg.ToolRegistr
 // SetConfigStore 注入配置存储，使运行时配置变更可回写到 config.json
 func (s *Server) SetConfigStore(store *appconfig.Store) {
 	s.cfgStore = store
+}
+
+// SetQuestionTimeout 设置提问等待超时时间（0 表示不超时）
+func (s *Server) SetQuestionTimeout(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	s.questionTimeout = d
+}
+
+// questionTimeout 返回当前提问超时配置（0 表示不超时）
+func (s *Server) questionTimeoutSetting() time.Duration {
+	return s.questionTimeout
 }
 
 // Start 启动 HTTP 服务，监听并处理 WebSocket 升级请求

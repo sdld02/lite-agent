@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -18,11 +19,22 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// pendingQuestion 等待用户回答的提问
+// pendingQuestion 等待用户回答的提问（内存态；持久化副本在 session.PendingQuestion）
 type pendingQuestion struct {
-	questions []tools.Question
-	answerCh  chan map[string]string
-	cancelCh  chan struct{} // 用于取消等待（连接断开时）
+	id         string           // 提问唯一标识，应答时用于匹配
+	toolCallID string           // 产生该提问的 tool_call_id，恢复时回填工具结果
+	questions  []tools.Question // 问题列表
+	createdAt  time.Time        // 创建时间
+	expiresAt  time.Time        // 过期时间，零值表示不超时
+	timer      *time.Timer      // 超时计时器（仅配置了超时时间时创建）
+}
+
+// stopTimer 停止超时计时器
+func (pq *pendingQuestion) stopTimer() {
+	if pq != nil && pq.timer != nil {
+		pq.timer.Stop()
+		pq.timer = nil
+	}
 }
 
 // SessionRunner 封装单个 session 的独立运行状态
@@ -34,11 +46,51 @@ type SessionRunner struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	running atomic.Bool // 是否正在执行 handleChat
+	running atomic.Bool // 是否正在执行一轮对话（含暂停后的恢复执行）
 
 	// 等待用户回答的提问（同一时间只会有一个）
 	pendingQMu sync.Mutex
 	pendingQ   *pendingQuestion
+}
+
+// tryStartTurn 尝试占用本轮执行权，成功后方可读写 Agent memory
+func (r *SessionRunner) tryStartTurn() bool {
+	return r.running.CompareAndSwap(false, true)
+}
+
+// getPendingQuestion 返回当前待回答提问（nil 表示无）
+func (r *SessionRunner) getPendingQuestion() *pendingQuestion {
+	r.pendingQMu.Lock()
+	defer r.pendingQMu.Unlock()
+	return r.pendingQ
+}
+
+// setPendingQuestion 设置/清除待回答提问，并同步到 session（持久化）
+func (r *SessionRunner) setPendingQuestion(pq *pendingQuestion) {
+	r.pendingQMu.Lock()
+	old := r.pendingQ
+	r.pendingQ = pq
+	r.pendingQMu.Unlock()
+
+	if old != nil && old != pq {
+		old.stopTimer()
+	}
+
+	if pq == nil {
+		r.sess.SetPendingQuestion(nil)
+		return
+	}
+
+	spq := &session.PendingQuestion{
+		ID:         pq.id,
+		ToolCallID: pq.toolCallID,
+		Questions:  pq.questions,
+		CreatedAt:  pq.createdAt.Format(time.RFC3339),
+	}
+	if !pq.expiresAt.IsZero() {
+		spq.ExpiresAt = pq.expiresAt.Format(time.RFC3339)
+	}
+	r.sess.SetPendingQuestion(spq)
 }
 
 // outMsg 表示一条待发送的 WebSocket 消息
@@ -59,8 +111,8 @@ type ConnectionHandler struct {
 	cancel context.CancelFunc
 
 	// 多 session 并发支持
-	runners   map[string]*SessionRunner // key = server session ID
-	runnersMu sync.RWMutex
+	runners         map[string]*SessionRunner // key = server session ID
+	runnersMu       sync.RWMutex
 	activeSessionID string // 当前聚焦的 session ID
 
 	// 追踪活跃的 runChat goroutine，确保关闭 outChan 前所有发送者已退出
@@ -75,14 +127,14 @@ func newConnectionHandler(conn *websocket.Conn, srv *Server) *ConnectionHandler 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	h := &ConnectionHandler{
-		conn:    conn,
-		store:   srv.store,
+		conn:     conn,
+		store:    srv.store,
 		registry: srv.registry,
-		outChan: make(chan outMsg, 512), // 缓冲队列，解耦消息生产与 WebSocket 写入
-		ctx:     ctx,
-		cancel:  cancel,
-		runners: make(map[string]*SessionRunner),
-		server:  srv,
+		outChan:  make(chan outMsg, 512), // 缓冲队列，解耦消息生产与 WebSocket 写入
+		ctx:      ctx,
+		cancel:   cancel,
+		runners:  make(map[string]*SessionRunner),
+		server:   srv,
 	}
 
 	// 恢复最新会话
@@ -122,12 +174,79 @@ func (h *ConnectionHandler) createRunner(sess *session.Session) *SessionRunner {
 		ag.SetMemory(sess.Messages)
 	}
 
-	return &SessionRunner{
+	runner := &SessionRunner{
 		sess:   sess,
 		ag:     ag,
 		ctx:    ctx,
 		cancel: cancel,
 	}
+
+	// 恢复待回答提问：页面刷新或进程重启后仍可继续回答
+	if sess.HasPendingQuestion() {
+		runner.restorePendingQuestion()
+		// 重新装配超时计时器（仅当配了超时时间）
+		if pq := runner.getPendingQuestion(); pq != nil && !pq.expiresAt.IsZero() {
+			h.scheduleQuestionTimeout(runner, pq)
+		}
+	}
+
+	return runner
+}
+
+// scheduleQuestionTimeout 为待回答提问装配超时计时器（到点自动跳过并继续执行）
+func (h *ConnectionHandler) scheduleQuestionTimeout(runner *SessionRunner, pq *pendingQuestion) {
+	if pq == nil || pq.expiresAt.IsZero() {
+		return
+	}
+	delay := time.Until(pq.expiresAt)
+	if delay < 0 {
+		delay = 0
+	}
+	questionID := pq.id
+	pq.timer = time.AfterFunc(delay, func() {
+		h.onQuestionTimeout(runner, questionID)
+	})
+}
+
+// restorePendingQuestion 从会话持久化状态恢复待回答提问
+// 已超时的提问会静默作废并回填结果，保证消息序列合法
+func (r *SessionRunner) restorePendingQuestion() {
+	spq := r.sess.PendingQuestion
+	if spq == nil {
+		return
+	}
+
+	now := time.Now()
+	if r.sess.PendingQuestionExpired(now) {
+		r.ag.ReplaceToolResult(spq.ToolCallID, tools.FormatTimeoutAnswers(spq.Questions))
+		r.sess.SetPendingQuestion(nil)
+		return
+	}
+
+	// 该提问实际已被回答（持久化快照滞后于内存）：丢弃陈旧状态，不重复让用户作答
+	if content, ok := r.ag.ToolResultContent(spq.ToolCallID); ok && !agent.IsAwaitingPlaceholder(content) {
+		r.sess.SetPendingQuestion(nil)
+		return
+	}
+
+	pq := &pendingQuestion{
+		id:         spq.ID,
+		toolCallID: spq.ToolCallID,
+		questions:  spq.Questions,
+		createdAt:  now,
+	}
+	if t, err := time.Parse(time.RFC3339, spq.CreatedAt); err == nil {
+		pq.createdAt = t
+	}
+	if spq.ExpiresAt != "" {
+		if t, err := time.Parse(time.RFC3339, spq.ExpiresAt); err == nil {
+			pq.expiresAt = t
+		}
+	}
+
+	r.pendingQMu.Lock()
+	r.pendingQ = pq
+	r.pendingQMu.Unlock()
 }
 
 // getRunner 获取指定 session ID 的 runner（线程安全）
@@ -156,10 +275,10 @@ func (h *ConnectionHandler) Run() {
 	defer func() {
 		h.saveAllSessions()
 		h.cancelAllRunners()
-		h.cancel()         // 通知所有 goroutine 停止（heartbeat 等）
-		h.chatWg.Wait()    // 等待所有 runChat goroutine 退出，防止 send on closed channel
-		close(h.outChan)   // 关闭写队列，writeLoop 退出
-		<-writerDone       // 等待 writeLoop 完成，确保所有排队消息已写入
+		h.cancel()       // 通知所有 goroutine 停止（heartbeat 等）
+		h.chatWg.Wait()  // 等待所有 runChat goroutine 退出，防止 send on closed channel
+		close(h.outChan) // 关闭写队列，writeLoop 退出
+		<-writerDone     // 等待 writeLoop 完成，确保所有排队消息已写入
 		h.conn.Close()
 		h.server.removeConnection(h)
 	}()
@@ -229,7 +348,9 @@ func (h *ConnectionHandler) handleMessage(msg ClientMessage) {
 	case MsgTypeStopTelegramBot:
 		h.handleStopTelegramBot()
 	case MsgTypeAnswerQuestion:
-		h.handleAnswerQuestion(msg.SessionID, msg.Answers)
+		h.handleAnswerQuestion(msg.SessionID, msg.QuestionID, msg.Answers)
+	case MsgTypeGetPendingQuestion:
+		h.handleGetPendingQuestion(msg.SessionID)
 	case MsgTypeGetMCPConfig:
 		h.handleGetMCPConfig()
 	case MsgTypeSetMCPConfig:
@@ -257,8 +378,14 @@ func (h *ConnectionHandler) handleChat(sessionID string, content string) {
 		return
 	}
 
+	// 若存在待回答提问：用户直接输入的内容即为该提问的自然语言答案
+	if pq := runner.getPendingQuestion(); pq != nil {
+		h.answerWithText(runner, pq, content)
+		return
+	}
+
 	// 原子性检查并设置 running 标志，防止同一 session 重复请求
-	if !runner.running.CompareAndSwap(false, true) {
+	if !runner.tryStartTurn() {
 		h.sendError(sessionID, "该会话正在执行中，请等待完成或取消")
 		return
 	}
@@ -267,61 +394,13 @@ func (h *ConnectionHandler) handleChat(sessionID string, content string) {
 	h.chatWg.Add(1)
 	go func() {
 		defer h.chatWg.Done()
-		h.runChat(runner, content)
+		h.execTurn(runner, content, false)
 	}()
 }
 
-// runChat 在 goroutine 中执行 Agent 对话（实际执行逻辑）
-func (h *ConnectionHandler) runChat(runner *SessionRunner, content string) {
-	defer runner.running.Store(false)
-
-	sessionID := runner.sess.ID
-
-	runner.mu.Lock()
-	ctx := task.ContextWithSessionID(runner.ctx, sessionID)
-
-	// 注入 QuestionHandler，使 ask_user_question 工具能够阻塞等待用户回答
-	ctx = tools.SetQuestionHandler(ctx, func(questions []tools.Question) (map[string]string, error) {
-		answerCh := make(chan map[string]string, 1)
-		cancelCh := make(chan struct{}, 1)
-
-		pq := &pendingQuestion{
-			questions: questions,
-			answerCh:  answerCh,
-			cancelCh:  cancelCh,
-		}
-
-		// 存储在 runner 上，供 handleAnswerQuestion 使用
-		runner.pendingQMu.Lock()
-		runner.pendingQ = pq
-		runner.pendingQMu.Unlock()
-
-		// 确保在函数返回时清理 pendingQ
-		defer func() {
-			runner.pendingQMu.Lock()
-			runner.pendingQ = nil
-			runner.pendingQMu.Unlock()
-		}()
-
-		// 发送提问消息到前端
-		h.sendSessionMessage(sessionID, ServerMessage{
-			Type:      MsgTypeAskQuestion,
-			Questions: questions,
-		})
-
-		// 阻塞等待用户回答或取消
-		select {
-		case answers := <-answerCh:
-			return answers, nil
-		case <-cancelCh:
-			return nil, fmt.Errorf("提问已被取消")
-		case <-ctx.Done():
-			return nil, fmt.Errorf("会话已关闭")
-		}
-	})
-	runner.mu.Unlock()
-
-	response, err := runner.ag.RunStream(ctx, content, func(event agent.StreamEvent) {
+// streamHandler 构建流事件回调，将 Agent 事件转为 WebSocket 消息
+func (h *ConnectionHandler) streamHandler(sessionID string) agent.StreamEventHandler {
+	return func(event agent.StreamEvent) {
 		switch event.Type {
 		case agent.EventContent:
 			h.sendSessionMessage(sessionID, ServerMessage{Type: MsgTypeContent, Content: event.Content})
@@ -350,7 +429,49 @@ func (h *ConnectionHandler) runChat(runner *SessionRunner, content string) {
 		case agent.EventFlush:
 			// WebSocket 模式无需清屏
 		}
+	}
+}
+
+// execTurn 执行（或恢复执行）一轮 Agent 对话。
+// 调用前必须已通过 tryStartTurn 占用执行权；函数返回时释放。
+// resume=true 表示从暂停点继续（memory 中已有 tool_calls 与回填答案）。
+func (h *ConnectionHandler) execTurn(runner *SessionRunner, userInput string, resume bool) {
+	defer runner.running.Store(false)
+
+	sessionID := runner.sess.ID
+
+	runner.mu.Lock()
+	ctx := task.ContextWithSessionID(runner.ctx, sessionID)
+	// 注入暂停式提问注册器：需要用户输入时登记提问并中断本轮，回答后 resume
+	ctx = tools.SetQuestionPauser(ctx, func(req tools.QuestionRequest) error {
+		return h.registerPendingQuestion(runner, req)
 	})
+	runner.mu.Unlock()
+
+	// 修补历史中缺失的工具结果（取消/中断遗留），避免上游 API 因 tool_calls 未配对而报错
+	runner.ag.SanitizeMemory()
+
+	handler := h.streamHandler(sessionID)
+
+	var (
+		response string
+		err      error
+	)
+	if resume {
+		response, err = runner.ag.Resume(ctx, handler)
+	} else {
+		response, err = runner.ag.RunStream(ctx, userInput, handler)
+	}
+
+	// 等待用户输入：保存暂停状态并通知前端，不发 done
+	if errors.Is(err, agent.ErrAwaitingInput) {
+		runner.sess.SetMessages(runner.ag.GetMemory())
+		if saveErr := h.store.Save(runner.sess); saveErr != nil {
+			log.Printf("保存提问暂停状态失败: %v", saveErr)
+		}
+		h.sendAskQuestion(runner)
+		return
+	}
 
 	if err != nil {
 		h.sendSessionMessage(sessionID, ServerMessage{
@@ -373,6 +494,113 @@ func (h *ConnectionHandler) runChat(runner *SessionRunner, content string) {
 		Response: response,
 		Session:  &info,
 	})
+}
+
+// registerPendingQuestion 登记待回答提问（由 ask_user_question 工具通过 pauser 调用）
+func (h *ConnectionHandler) registerPendingQuestion(runner *SessionRunner, req tools.QuestionRequest) error {
+	if runner.getPendingQuestion() != nil {
+		return fmt.Errorf("当前已有等待回答的提问")
+	}
+
+	now := time.Now()
+	pq := &pendingQuestion{
+		id:         req.ID,
+		toolCallID: req.ToolCallID,
+		questions:  req.Questions,
+		createdAt:  now,
+	}
+
+	// 可选超时：到点自动跳过并继续执行，避免会话无限期挂起
+	if timeout := h.server.questionTimeoutSetting(); timeout > 0 {
+		pq.expiresAt = now.Add(timeout)
+	}
+
+	runner.setPendingQuestion(pq)
+
+	// 装配超时计时器（未配置超时时间时不武装）
+	h.scheduleQuestionTimeout(runner, pq)
+	return nil
+}
+
+// sendAskQuestion 将待回答提问推送给前端
+func (h *ConnectionHandler) sendAskQuestion(runner *SessionRunner) {
+	pq := runner.getPendingQuestion()
+	if pq == nil {
+		return
+	}
+
+	msg := ServerMessage{
+		Type:       MsgTypeAskQuestion,
+		QuestionID: pq.id,
+		Questions:  pq.questions,
+		CreatedAt:  pq.createdAt.Format(time.RFC3339),
+	}
+	if !pq.expiresAt.IsZero() {
+		msg.ExpiresAt = pq.expiresAt.Format(time.RFC3339)
+	}
+	h.sendSessionMessage(runner.sess.ID, msg)
+}
+
+// onQuestionTimeout 提问超时：自动跳过并恢复执行
+func (h *ConnectionHandler) onQuestionTimeout(runner *SessionRunner, questionID string) {
+	pq := runner.getPendingQuestion()
+	if pq == nil || pq.id != questionID {
+		return
+	}
+
+	// 先抢占执行权，避免与正在收尾的轮次并发写 memory
+	if !runner.tryStartTurn() {
+		// 有轮次正在执行：仅清除提问并回填，不主动恢复（下一轮会带着该结果继续）
+		runner.setPendingQuestion(nil)
+		runner.ag.ReplaceToolResult(pq.toolCallID, tools.FormatTimeoutAnswers(pq.questions))
+		h.sendSessionMessage(runner.sess.ID, ServerMessage{
+			Type:       MsgTypeQuestionCleared,
+			QuestionID: pq.id,
+			Reason:     "expired",
+		})
+		h.saveRunnerSession(runner)
+		return
+	}
+
+	runner.setPendingQuestion(nil)
+	runner.ag.ReplaceToolResult(pq.toolCallID, tools.FormatTimeoutAnswers(pq.questions))
+	h.sendSessionMessage(runner.sess.ID, ServerMessage{
+		Type:       MsgTypeQuestionCleared,
+		QuestionID: pq.id,
+		Reason:     "expired",
+	})
+	// 立即落盘，避免崩溃后重复恢复已超时的提问
+	h.saveRunnerSession(runner)
+
+	h.chatWg.Add(1)
+	go func() {
+		defer h.chatWg.Done()
+		h.execTurn(runner, "", true)
+	}()
+}
+
+// answerWithText 把用户直接输入的文本作为当前提问的自然语言答案
+func (h *ConnectionHandler) answerWithText(runner *SessionRunner, pq *pendingQuestion, text string) {
+	if !runner.tryStartTurn() {
+		h.sendError(runner.sess.ID, "该会话正在执行中，请稍后重试")
+		return
+	}
+
+	runner.setPendingQuestion(nil)
+	runner.ag.ReplaceToolResult(pq.toolCallID, fmt.Sprintf("用户未选择选项，而是直接回复：%s\n请结合该回复继续执行任务。", text))
+	h.sendSessionMessage(runner.sess.ID, ServerMessage{
+		Type:       MsgTypeQuestionCleared,
+		QuestionID: pq.id,
+		Reason:     "answered",
+	})
+	// 立即落盘，避免崩溃后重复作答
+	h.saveRunnerSession(runner)
+
+	h.chatWg.Add(1)
+	go func() {
+		defer h.chatWg.Done()
+		h.execTurn(runner, "", true)
+	}()
 }
 
 // handleNewSession 创建新会话
@@ -475,6 +703,13 @@ func (h *ConnectionHandler) handleDeleteSession(sessionID string) {
 	h.runnersMu.Lock()
 	if runner, ok := h.runners[sessionID]; ok {
 		runner.cancel()
+		// 停止超时计时器，避免已删除会话再收到超时回调
+		runner.pendingQMu.Lock()
+		if runner.pendingQ != nil {
+			runner.pendingQ.stopTimer()
+		}
+		runner.pendingQ = nil
+		runner.pendingQMu.Unlock()
 		delete(h.runners, sessionID)
 	}
 	h.runnersMu.Unlock()
@@ -530,28 +765,33 @@ func (h *ConnectionHandler) handleCancel(sessionID string) {
 		return
 	}
 
-	if !runner.running.Load() {
+	// 存在待回答提问时也算「有任务在执行」，否则用户无法取消挂起的提问
+	if !runner.running.Load() && runner.getPendingQuestion() == nil {
 		h.sendError(sessionID, "该会话当前没有在执行任务")
 		return
 	}
 
-	// 取消当前 context，Agent.RunStream 会通过 ctx 感知取消
+	// 若有待回答提问：回填占位结果，保证会话消息序列合法（tool_calls 必须有配对结果）
+	if pq := runner.getPendingQuestion(); pq != nil {
+		runner.setPendingQuestion(nil)
+		runner.ag.ReplaceToolResult(pq.toolCallID, "(用户取消了该提问，未提供回答)")
+		h.sendSessionMessage(sessionID, ServerMessage{
+			Type:       MsgTypeQuestionCleared,
+			QuestionID: pq.id,
+			Reason:     "cancelled",
+		})
+	}
+
+	// 取消当前 context，Agent.RunStream 会通过 ctx 感知取消；
+	// 随后重建 context 以便该 session 后续继续使用
 	runner.mu.Lock()
 	runner.cancel()
-
-	// 取消等待中的提问（如果有的话）
-	runner.pendingQMu.Lock()
-	if runner.pendingQ != nil {
-		close(runner.pendingQ.cancelCh)
-		runner.pendingQ = nil
-	}
-	runner.pendingQMu.Unlock()
-
-	// 重建 runner 的 context（以便后续继续使用该 session）
 	newCtx, newCancel := context.WithCancel(h.ctx)
 	runner.ctx = newCtx
 	runner.cancel = newCancel
 	runner.mu.Unlock()
+
+	h.saveRunnerSession(runner)
 }
 
 // handleGetStatus 返回服务状态
@@ -594,10 +834,20 @@ func (h *ConnectionHandler) sendConnected() {
 		return
 	}
 	info := sessionMetaToInfo(runner.sess.Meta())
-	h.sendSessionMessage(runner.sess.ID, ServerMessage{
+	msg := ServerMessage{
 		Type:    MsgTypeConnected,
 		Session: &info,
-	})
+	}
+	// 重连后带上未回答的提问，前端可直接恢复卡片
+	if pq := runner.getPendingQuestion(); pq != nil {
+		msg.QuestionID = pq.id
+		msg.Questions = pq.questions
+		msg.CreatedAt = pq.createdAt.Format(time.RFC3339)
+		if !pq.expiresAt.IsZero() {
+			msg.ExpiresAt = pq.expiresAt.Format(time.RFC3339)
+		}
+	}
+	h.sendSessionMessage(runner.sess.ID, msg)
 }
 
 // sendSessionLoaded 发送会话加载完成消息（含完整历史消息）
@@ -621,6 +871,11 @@ func (h *ConnectionHandler) sendSessionLoaded(runner *SessionRunner) {
 		Session:  &info,
 		Messages: messages,
 	})
+
+	// 会话中存在未回答的提问（如刷新页面后）：重发卡片以便继续回答
+	if pq := runner.getPendingQuestion(); pq != nil {
+		h.sendAskQuestion(runner)
+	}
 }
 
 // sendError 发送错误消息（带 session_id）
@@ -693,6 +948,12 @@ func (h *ConnectionHandler) cancelAllRunners() {
 		runner.mu.Lock()
 		runner.cancel()
 		runner.mu.Unlock()
+		// 停止超时计时器：提问状态已随会话持久化，新连接会重新装配计时器
+		runner.pendingQMu.Lock()
+		if runner.pendingQ != nil {
+			runner.pendingQ.stopTimer()
+		}
+		runner.pendingQMu.Unlock()
 	}
 }
 
@@ -809,7 +1070,7 @@ func (h *ConnectionHandler) handleSetMCPConfig(input *MCPConfigInfo) {
 }
 
 // handleAnswerQuestion 处理用户回答提问
-func (h *ConnectionHandler) handleAnswerQuestion(sessionID string, answers map[string]string) {
+func (h *ConnectionHandler) handleAnswerQuestion(sessionID string, questionID string, answers map[string]string) {
 	if sessionID == "" {
 		sessionID = h.activeSessionID
 	}
@@ -825,22 +1086,63 @@ func (h *ConnectionHandler) handleAnswerQuestion(sessionID string, answers map[s
 		return
 	}
 
-	runner.pendingQMu.Lock()
-	pq := runner.pendingQ
-	runner.pendingQMu.Unlock()
-
+	pq := runner.getPendingQuestion()
 	if pq == nil {
-		h.sendError(sessionID, "当前没有等待回答的提问")
+		h.sendError(sessionID, "当前没有等待回答的提问（可能已被回答、取消或超时）")
 		return
 	}
 
-	// 将答案发送到等待通道（非阻塞发送，防止重复回答导致阻塞）
-	select {
-	case pq.answerCh <- answers:
-		// 答案已发送
-	default:
-		h.sendError(sessionID, "已收到过该提问的答案")
+	// 应答匹配：防止旧页面/旧卡片把答案提交到新提问
+	if questionID != "" && questionID != pq.id {
+		h.sendError(sessionID, "该提问已结束或被新提问替换，请刷新页面后重试")
+		return
 	}
+
+	// 先抢占执行权，避免与残留轮次并发写 memory
+	if !runner.tryStartTurn() {
+		h.sendError(sessionID, "该会话正在执行中，请稍后重试")
+		return
+	}
+
+	// 回填真实答案并清除提问状态
+	runner.setPendingQuestion(nil)
+	runner.ag.ReplaceToolResult(pq.toolCallID, tools.FormatAnswers(pq.questions, answers))
+	h.sendSessionMessage(sessionID, ServerMessage{
+		Type:       MsgTypeQuestionCleared,
+		QuestionID: pq.id,
+		Reason:     "answered",
+	})
+
+	// 立即落盘：避免在恢复执行前进程崩溃/重启时，旧提问被当成未回答重新恢复
+	h.saveRunnerSession(runner)
+
+	// 异步从暂停点继续执行
+	h.chatWg.Add(1)
+	go func() {
+		defer h.chatWg.Done()
+		h.execTurn(runner, "", true)
+	}()
+}
+
+// handleGetPendingQuestion 返回当前 session 是否存在待回答提问（用于页面刷新/重连后恢复）
+func (h *ConnectionHandler) handleGetPendingQuestion(sessionID string) {
+	if sessionID == "" {
+		sessionID = h.activeSessionID
+	}
+
+	runner := h.getRunner(sessionID)
+	if runner == nil {
+		h.sendError(sessionID, "会话不存在: "+sessionID)
+		return
+	}
+
+	if pq := runner.getPendingQuestion(); pq != nil {
+		h.sendAskQuestion(runner)
+		return
+	}
+
+	// 内存中无，但会话里可能残留（如进程重启前的提问）
+	h.sendSessionMessage(sessionID, ServerMessage{Type: MsgTypeQuestionCleared, Reason: "none"})
 }
 
 // handleSetTelegramConfig 处理设置 Telegram Bot Token

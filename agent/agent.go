@@ -3,8 +3,40 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
+
+// ErrAwaitingInput 表示工具需要用户输入，本轮执行已暂停。
+// 调用方应保存暂停状态（待回答的 tool_call），并在用户回答后通过
+// AppendToolResult/ReplaceToolResult + Resume 恢复执行。
+// 与普通错误不同，该状态不代表失败，不应作为错误展示给用户。
+var ErrAwaitingInput = errors.New("awaiting user input")
+
+// 中断占位文本：保证 assistant.tool_calls 与 tool 消息始终一一对应，避免上游 API 报 400
+const (
+	// placeholderAwaitingInput 等待用户回答的占位，用户回答后被真实答案替换
+	placeholderAwaitingInput = "(该提问正在等待用户回答，尚未返回结果)"
+	// placeholderSkipped 因中断而未执行的调用占位
+	placeholderSkipped = "(该工具调用因上一轮执行中断而未执行)"
+)
+
+// ToolCallIDKey 从 context 中读取当前正在执行的 tool_call_id 的键
+// 供需要感知调用上下文的工具（如 ask_user_question）使用
+var toolCallIDKey = &struct{ name string }{"agent_tool_call_id"}
+
+// ContextWithToolCallID 将当前 tool_call_id 注入 context
+func ContextWithToolCallID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, toolCallIDKey, id)
+}
+
+// ToolCallIDFromContext 从 context 取出当前 tool_call_id，不存在时返回空串
+func ToolCallIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(toolCallIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
 
 // ToolResult 工具执行结果（分离 LLM 文本与 UI 数据）
 type ToolResult struct {
@@ -160,6 +192,86 @@ func (a *Agent) SetMemory(messages []Message) {
 	a.memory = messages
 }
 
+// AppendToolResult 追加一条 tool 消息（用户回答提问后恢复执行时使用）
+func (a *Agent) AppendToolResult(toolCallID, content string) {
+	a.memory = append(a.memory, Message{
+		Role:       "tool",
+		ToolCallID: toolCallID,
+		Content:    content,
+	})
+}
+
+// ReplaceToolResult 将指定 tool_call_id 的 tool 消息内容替换为 content。
+// 用于把「等待回答」占位消息换为真实答案；找不到时退回追加。
+func (a *Agent) ReplaceToolResult(toolCallID, content string) {
+	for i := len(a.memory) - 1; i >= 0; i-- {
+		if a.memory[i].Role == "tool" && a.memory[i].ToolCallID == toolCallID {
+			a.memory[i].Content = content
+			return
+		}
+	}
+	a.AppendToolResult(toolCallID, content)
+}
+
+// IsAwaitingPlaceholder 判断 tool 结果内容是否仍为「等待用户回答」占位
+// 用于会话恢复时区分「真的还没回答」与「已回答但持久化快照滞后」
+func IsAwaitingPlaceholder(content string) bool {
+	return content == placeholderAwaitingInput
+}
+
+// ToolResultContent 返回指定 tool_call_id 的 tool 结果内容
+func (a *Agent) ToolResultContent(toolCallID string) (string, bool) {
+	for i := len(a.memory) - 1; i >= 0; i-- {
+		if a.memory[i].Role == "tool" && a.memory[i].ToolCallID == toolCallID {
+			return a.memory[i].Content, true
+		}
+	}
+	return "", false
+}
+
+// SanitizeMemory 修补历史中缺失工具结果的 assistant.tool_calls（取消/中断遗留），
+// 保证消息序列合法。幂等，开销与消息数线性相关。
+func (a *Agent) SanitizeMemory() {
+	if len(a.memory) == 0 {
+		return
+	}
+
+	out := make([]Message, 0, len(a.memory)+4)
+	for i := 0; i < len(a.memory); i++ {
+		m := a.memory[i]
+		out = append(out, m)
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			continue
+		}
+
+		// 收集紧随其后的 tool 消息
+		hasResult := make(map[string]bool, len(m.ToolCalls))
+		j := i + 1
+		for ; j < len(a.memory) && a.memory[j].Role == "tool"; j++ {
+			hasResult[a.memory[j].ToolCallID] = true
+			out = append(out, a.memory[j])
+		}
+
+		// 为缺失结果的调用补占位，避免上游 API 报 tool_calls 未配对
+		for _, tc := range m.ToolCalls {
+			if !hasResult[tc.ID] {
+				out = append(out, Message{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Content:    placeholderSkipped,
+				})
+			}
+		}
+		i = j - 1
+	}
+	a.memory = out
+}
+
+// Resume 从暂停点继续执行本轮（memory 已包含 assistant.tool_calls 及补全的 tool 结果）
+func (a *Agent) Resume(ctx context.Context, handler StreamEventHandler) (string, error) {
+	return a.RunStream(ctx, "", handler)
+}
+
 // Run 运行 Agent（非流式模式）
 func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	// 先将用户消息加入 memory（确保持久化时包含用户消息）
@@ -244,12 +356,17 @@ func (a *Agent) RunStream(ctx context.Context, userInput string, handler StreamE
 			}
 
 			toolResults, err := a.executeToolCalls(ctx, response.ToolCalls, handler)
-			if err != nil {
-				return "", err
-			}
-
+			// 无论成功、失败还是暂停，已产生的结果都要写回 memory
+			// （暂停时已为未执行的调用补了占位，保证 tool_calls 与 tool 消息配对）
 			a.memory = append(a.memory, toolResults...)
 			messages = append(messages, toolResults...)
+			if err != nil {
+				// 等待用户输入不是错误：保留暂停点，由调用方回答后 resume
+				if errors.Is(err, ErrAwaitingInput) {
+					return "", ErrAwaitingInput
+				}
+				return "", err
+			}
 			continue
 		}
 
@@ -275,10 +392,12 @@ func (a *Agent) getToolDefinitions() []ToolDefinition {
 
 // executeToolCalls 执行工具调用
 // handler 非 nil 时通过事件通知；为 nil 时 fallback 到 fmt.Printf 输出
+// 当某个工具需要用户输入时，返回 ErrAwaitingInput，同时为当前调用写入占位结果、
+// 为尚未执行的后续调用补充占位，保证 assistant.tool_calls 与 tool 消息一一配对。
 func (a *Agent) executeToolCalls(ctx context.Context, toolCalls []ToolCall, handler StreamEventHandler) ([]Message, error) {
 	var results []Message
 
-	for _, tc := range toolCalls {
+	for i, tc := range toolCalls {
 		tool, exists := a.tools[tc.Function.Name]
 		if !exists {
 			// 未知工具返回错误结果而非中断整个流程
@@ -328,8 +447,28 @@ func (a *Agent) executeToolCalls(ctx context.Context, toolCalls []ToolCall, hand
 			}
 		}
 
-		// 执行工具
-		toolResult, err := tool.Execute(ctx, args)
+		// 执行工具（将 tool_call_id 注入 context，供 ask_user_question 等工具关联暂停状态）
+		toolResult, err := tool.Execute(ContextWithToolCallID(ctx, tc.ID), args)
+		if errors.Is(err, ErrAwaitingInput) {
+			// 等待用户输入：当前调用写占位，恢复时替换为真实答案
+			results = append(results, Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Content:    placeholderAwaitingInput,
+			})
+			// 同一轮内尚未执行的调用补占位，避免 tool_calls 未配对
+			for _, rest := range toolCalls[i+1:] {
+				results = append(results, Message{
+					Role:       "tool",
+					ToolCallID: rest.ID,
+					Content:    placeholderSkipped,
+				})
+				if handler != nil {
+					handler(StreamEvent{Type: EventToolCallEnd, ToolName: rest.Function.Name, ToolResult: &ToolResult{Content: placeholderSkipped, IsError: true}})
+				}
+			}
+			return results, ErrAwaitingInput
+		}
 		if err != nil {
 			toolResult = &ToolResult{
 				Content: FormatToolError(err),

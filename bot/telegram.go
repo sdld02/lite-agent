@@ -218,7 +218,7 @@ const (
 // makeTelegramQuestionHandler 创建一个 Telegram 专属的 QuestionHandler
 // 通过 InlineKeyboard 向用户展示选项，阻塞直到所有问题都被回答
 func (b *Bot) makeTelegramQuestionHandler(chatID int64, runner *chatRunner) tools.QuestionHandler {
-	return func(questions []tools.Question) (map[string]string, error) {
+	return func(ctx context.Context, questions []tools.Question) (map[string]string, error) {
 		answers := make(map[string]string)
 		done := make(chan struct{})
 
@@ -238,11 +238,16 @@ func (b *Bot) makeTelegramQuestionHandler(chatID int64, runner *chatRunner) tool
 
 		// 阻塞等待所有问题回答完毕（或 runner ctx 被取消）
 		runner.mu.Lock()
-		ctx := runner.ctx
+		runCtx := runner.ctx
 		runner.mu.Unlock()
 
 		select {
 		case <-done:
+		case <-runCtx.Done():
+			runner.mu.Lock()
+			runner.pending = nil
+			runner.mu.Unlock()
+			return nil, runCtx.Err()
 		case <-ctx.Done():
 			runner.mu.Lock()
 			runner.pending = nil

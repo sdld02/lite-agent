@@ -4,24 +4,43 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"lite-agent/agent"
 	"lite-agent/internal/strutil"
 )
 
+// questionSeq 提问 ID 的进程内自增序号
+var questionSeq atomic.Uint64
+
 // ============================================================================
 // QuestionHandler — 上下文注入的回调，由 handler/CLI 提供具体实现
 // ============================================================================
 
-// QuestionHandler 问题处理器类型
+// QuestionHandler 问题处理器类型（阻塞式，CLI/Telegram 使用）
 // 传入问题列表，阻塞直到用户回答，返回 question -> answer 的映射
-type QuestionHandler func(questions []Question) (map[string]string, error)
+type QuestionHandler func(ctx context.Context, questions []Question) (map[string]string, error)
+
+// QuestionRequest 一次提问请求（暂停式，Web 服务端使用）
+type QuestionRequest struct {
+	ID         string     // 提问唯一标识（由工具生成，用于应答匹配）
+	ToolCallID string     // 产生该提问的 tool_call_id（用于恢复时回填工具结果）
+	Questions  []Question // 问题列表
+}
+
+// QuestionPauser 暂停式提问注册器：登记提问后立即返回，本轮执行随之中断
+// 调用方保存登记信息，待用户回答后通过 agent.ReplaceToolResult + agent.Resume 恢复
+type QuestionPauser func(req QuestionRequest) error
 
 type contextKey string
 
-const askUserQuestionKey contextKey = "ask_user_question_handler"
+const (
+	askUserQuestionKey       contextKey = "ask_user_question_handler"
+	askUserQuestionPauserKey contextKey = "ask_user_question_pauser"
+)
 
-// SetQuestionHandler 将 QuestionHandler 注入 context
+// SetQuestionHandler 将阻塞式 QuestionHandler 注入 context
 func SetQuestionHandler(ctx context.Context, handler QuestionHandler) context.Context {
 	return context.WithValue(ctx, askUserQuestionKey, handler)
 }
@@ -30,6 +49,18 @@ func SetQuestionHandler(ctx context.Context, handler QuestionHandler) context.Co
 func getQuestionHandler(ctx context.Context) (QuestionHandler, bool) {
 	h, ok := ctx.Value(askUserQuestionKey).(QuestionHandler)
 	return h, ok
+}
+
+// SetQuestionPauser 将暂停式 QuestionPauser 注入 context
+// 优先级高于阻塞式 handler：两种方式不应同时注入
+func SetQuestionPauser(ctx context.Context, pauser QuestionPauser) context.Context {
+	return context.WithValue(ctx, askUserQuestionPauserKey, pauser)
+}
+
+// getQuestionPauser 从 context 中取出 QuestionPauser
+func getQuestionPauser(ctx context.Context) (QuestionPauser, bool) {
+	p, ok := ctx.Value(askUserQuestionPauserKey).(QuestionPauser)
+	return p, ok
 }
 
 // ============================================================================
@@ -187,7 +218,24 @@ func (t *AskUserQuestionTool) Execute(ctx context.Context, args map[string]inter
 		questions = append(questions, q)
 	}
 
-	// 2. 检查是否有 QuestionHandler（由 handler/CLI 在上下文中注入）
+	// 2. 暂停式提问（Web 服务端）：登记本次提问后中断本轮，用户回答后 resume
+	if pauser, hasPauser := getQuestionPauser(ctx); hasPauser {
+		req := QuestionRequest{
+			ID:         newQuestionID(),
+			ToolCallID: agent.ToolCallIDFromContext(ctx),
+			Questions:  questions,
+		}
+		if err := pauser(req); err != nil {
+			return &agent.ToolResult{
+				Content: agent.FormatToolError(fmt.Errorf("登记提问失败: %w", err)),
+				IsError: true,
+			}, nil
+		}
+		// 不返回工具结果：本轮执行暂停，结果将在用户回答后回填
+		return nil, agent.ErrAwaitingInput
+	}
+
+	// 3. 阻塞式处理器（CLI / Telegram）：检查是否注入
 	handler, hasHandler := getQuestionHandler(ctx)
 	if !hasHandler {
 		// 没有注入处理器时，直接返回提示信息（静默降级）
@@ -196,8 +244,8 @@ func (t *AskUserQuestionTool) Execute(ctx context.Context, args map[string]inter
 		}, nil
 	}
 
-	// 3. 调用处理器（阻塞直到用户回答）
-	answers, err := handler(questions)
+	// 4. 调用处理器（阻塞直到用户回答）
+	answers, err := handler(ctx, questions)
 	if err != nil {
 		return &agent.ToolResult{
 			Content: agent.FormatToolError(fmt.Errorf("提问失败: %w", err)),
@@ -205,12 +253,29 @@ func (t *AskUserQuestionTool) Execute(ctx context.Context, args map[string]inter
 		}, nil
 	}
 
-	// 4. 格式化返回结果
-	result := formatAnswers(questions, answers)
+	// 5. 格式化返回结果
+	result := FormatAnswers(questions, answers)
 	return &agent.ToolResult{
 		Content:  result,
 		RichData: map[string]interface{}{"questions": questions, "answers": answers},
 	}, nil
+}
+
+// newQuestionID 生成提问唯一标识（时间戳 + 进程内自增，足够区分同一会话内的提问）
+func newQuestionID() string {
+	return fmt.Sprintf("q%d-%d", time.Now().UnixNano(), questionSeq.Add(1))
+}
+
+// FormatTimeoutAnswers 提问超时未回答时的工具结果文本
+// 引导模型自行决策继续推进，而不是重复提问
+func FormatTimeoutAnswers(questions []Question) string {
+	var sb strings.Builder
+	sb.WriteString("用户未在限时内回答以下提问，已跳过：\n")
+	for _, q := range questions {
+		fmt.Fprintf(&sb, "- %s\n", q.Question)
+	}
+	sb.WriteString("\n请基于已有信息自行判断并继续推进，不要重复提问。")
+	return sb.String()
 }
 
 // getString 安全获取字符串字段
@@ -236,8 +301,9 @@ func formatQuestionsFallback(questions []Question) string {
 	return sb.String()
 }
 
-// formatAnswers 格式化用户答案返回给 LLM
-func formatAnswers(questions []Question, answers map[string]string) string {
+// FormatAnswers 格式化用户答案返回给 LLM
+// 答案为空时视为未回答；保持导出，供服务端 resume 时回填工具结果使用
+func FormatAnswers(questions []Question, answers map[string]string) string {
 	var sb strings.Builder
 	sb.WriteString("用户已回答了以下问题：\n")
 	for _, q := range questions {
