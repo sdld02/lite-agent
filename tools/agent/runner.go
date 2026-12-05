@@ -71,8 +71,8 @@ func (r *Runner) Run(ctx context.Context, def AgentDefinition, prompt string) (*
 	// 创建子Agent实例
 	subAgent := agent.NewAgent(r.llmConfig.Provider)
 
-	// 设置系统提示词
-	subAgent.SetSystemPrompt(def.SystemPrompt)
+	// 设置系统提示词（替换展示名称占位符，使子Agent身份与主Agent保持一致）
+	subAgent.SetSystemPrompt(ResolvePrompt(def.SystemPrompt))
 
 	// 设置最大步数（0 表示不限制）
 	subAgent.SetMaxSteps(def.EffectiveMaxTurns())

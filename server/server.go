@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log"
@@ -127,6 +128,7 @@ func (s *Server) Start() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", s.handleUpgrade)
 	mux.HandleFunc("/health", s.handleHealth)
+	mux.HandleFunc("/api/info", s.handleInfo)
 
 	// 嵌入式静态文件（HTML 控制面板）
 	staticSub, _ := fs.Sub(staticFiles, "static")
@@ -201,6 +203,30 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"status":"ok","connections":%d,"uptime":"%s"}`,
 		s.activeConnectionCount(),
 		time.Since(s.startTime).Round(time.Second).String())
+}
+
+// handleInfo 返回控制面板所需的运行时信息（当前仅助手展示名称）。
+// 静态资源是 embed 的 HTML，无法在服务端做变量替换，因此由前端拉取后注入。
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	// 优先取配置存储中的实时值：手动修改 config.json 后刷新页面即可生效
+	name := agent.DisplayName()
+	if s.cfgStore != nil {
+		if n := s.cfgStore.Get().Runtime.DisplayName; n != "" {
+			name = n
+		}
+	}
+
+	body, err := json.Marshal(map[string]string{
+		"displayName": name,
+	})
+	if err != nil {
+		http.Error(w, "序列化响应失败", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 // addConnection 注册新连接

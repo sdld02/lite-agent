@@ -80,6 +80,11 @@ func handleServiceSubcommand(rest []string) bool {
 		WorkDir:    *workDir,
 	}
 
+	// 服务管理器中显示的名称取配置（与 CLI/Web/Telegram 保持一致）；服务名保持稳定不变
+	if store, err := appconfig.Open(*configPath, ""); err == nil {
+		opt.DisplayName = store.Get().Runtime.DisplayName
+	}
+
 	switch action {
 	case "run":
 		// 由服务管理器调用：读取配置决定运行模式并重写 os.Args，

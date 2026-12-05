@@ -546,7 +546,7 @@ func (b *Bot) handleCommand(chatID int64, text string) {
 
 	switch cmd {
 	case "/start":
-		b.sendText(chatID, "👋 你好！我是 AI Agent Bot。\n\n"+
+		b.sendText(chatID, fmt.Sprintf("👋 你好！我是 %s。\n\n", agent.DisplayName())+
 			"你可以直接向我提问或让我执行任务。\n\n"+
 			"支持的命令：\n"+
 			"/new - 开始新会话\n"+

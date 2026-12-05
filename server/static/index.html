@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Lite Agent - 控制面板</title>
+<title>lite-agent - 控制面板</title>
 <style>
 :root {
   --bg: #0a0b10;
@@ -748,7 +748,7 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     <div class="sidebar-header">
       <div class="logo">
         <span class="dot disconnected" id="status-dot"></span>
-        <h1>Lite Agent</h1>
+        <h1><span data-agent-name>lite-agent</span></h1>
       </div>
       <button class="sidebar-toggle" id="sidebar-toggle" onclick="toggleSidebar()" title="折叠侧边栏">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -795,8 +795,8 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     <div id="messages">
       <div class="welcome">
         <div class="icon">🤖</div>
-        <h2>Lite Agent 控制面板</h2>
-        <p>通过 WebSocket 连接到 lite-agent 服务，创建多个并行任务，实时查看 AI 执行过程</p>
+        <h2><span data-agent-name>lite-agent</span> 控制面板</h2>
+        <p>通过 WebSocket 连接到 <span data-agent-name>lite-agent</span> 服务，创建多个并行任务，实时查看 AI 执行过程</p>
         <div class="hints">
           <span class="hint" onclick="sendHint('帮我分析这个项目的代码结构')">分析项目结构</span>
           <span class="hint" onclick="sendHint('帮我写一个 HTTP 服务器')">编写代码</span>
@@ -938,6 +938,27 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     var el = document.getElementById('messages');
     if (el) el.addEventListener('scroll', function() { messagesPinned = isNearBottom(); });
   })();
+
+  // ========== 助手展示名称（由服务端 config.json 的 runtime.displayName 注入）==========
+  var AGENT_NAME = 'lite-agent';
+  function applyAgentName() {
+    document.title = AGENT_NAME + ' - 控制面板';
+    var nodes = document.querySelectorAll('[data-agent-name]');
+    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = AGENT_NAME;
+  }
+  function loadAgentName() {
+    fetch('/api/info', { cache: 'no-store' })
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(info) {
+        if (!info || !info.displayName) return;
+        AGENT_NAME = info.displayName;
+        applyAgentName();
+        // 欢迎页文案含名称，无消息时重绘一次
+        var s = getActiveSession();
+        if (!s || !s.messages || s.messages.length === 0) renderMessages();
+      })
+      .catch(function() {});
+  }
 
   // ========== STATE ==========
   var defaultUrl = (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws';
@@ -1184,7 +1205,7 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     var container = document.getElementById('messages');
     var s = getActiveSession();
     if (!s || !s.messages || s.messages.length === 0) {
-      container.innerHTML = '<div class="welcome"><div class="icon">🤖</div><h2>Lite Agent 控制面板</h2><p>通过 WebSocket 连接到 lite-agent 服务，创建多个并行任务，实时查看 AI 执行过程</p><div class="hints"><span class="hint" onclick="sendHint(\'帮我分析这个项目的代码结构\')">分析项目结构</span><span class="hint" onclick="sendHint(\'帮我写一个 HTTP 服务器\')">编写代码</span><span class="hint" onclick="sendHint(\'统计所有 Go 文件的代码行数\')">代码统计</span></div></div>';
+      container.innerHTML = '<div class="welcome"><div class="icon">🤖</div><h2>' + escHtml(AGENT_NAME) + ' 控制面板</h2><p>通过 WebSocket 连接到 ' + escHtml(AGENT_NAME) + ' 服务，创建多个并行任务，实时查看 AI 执行过程</p><div class="hints"><span class="hint" onclick="sendHint(\'帮我分析这个项目的代码结构\')">分析项目结构</span><span class="hint" onclick="sendHint(\'帮我写一个 HTTP 服务器\')">编写代码</span><span class="hint" onclick="sendHint(\'统计所有 Go 文件的代码行数\')">代码统计</span></div></div>';
     } else {
       var html = '';
       for (var i = 0; i < s.messages.length; i++) {
@@ -2812,6 +2833,7 @@ html,body { height:100%; font-family:var(--font-sans); background:var(--bg); col
     renderSessions();
     renderMessages();
     applyCollapsedState();
+    loadAgentName();
 
     if (!localStorage.getItem('lite_agent_url') && !localStorage.getItem('lite_agent_base_url')) {
       showConfig();

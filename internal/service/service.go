@@ -59,11 +59,12 @@ type Program interface {
 
 // Options 服务定义参数
 type Options struct {
-	Name       string // 服务名，默认 lite-agent
-	Level      Level  // 运行级别
-	ConfigPath string // 传给 `service run` 的配置文件路径
-	WorkDir    string // 服务工作目录
-	Executable string // 可执行文件路径，默认取当前进程
+	Name        string // 服务名，默认 lite-agent（系统识别标识，不随展示名称变化）
+	DisplayName string // 服务管理器中显示的名称，默认 lite-agent（取自 config.json 的 runtime.displayName）
+	Level       Level  // 运行级别
+	ConfigPath  string // 传给 `service run` 的配置文件路径
+	WorkDir     string // 服务工作目录
+	Executable  string // 可执行文件路径，默认取当前进程
 }
 
 func (o Options) serviceName() string {
@@ -71,6 +72,14 @@ func (o Options) serviceName() string {
 		return DefaultName
 	}
 	return o.Name
+}
+
+// displayName 返回服务管理器中显示的名称，未配置时回退到 lite-agent（与 appconfig 默认值一致）
+func (o Options) displayName() string {
+	if o.DisplayName == "" {
+		return "lite-agent"
+	}
+	return o.DisplayName
 }
 
 // resolvesExecutable 返回可执行文件绝对路径
@@ -94,8 +103,8 @@ func (o Options) kconfig() *kservice.Config {
 
 	c := &kservice.Config{
 		Name:             o.serviceName(),
-		DisplayName:      "Lite Agent",
-		Description:      "Lite Agent - AI Agent Service (WebSocket + Telegram)",
+		DisplayName:      o.displayName(),
+		Description:      o.displayName() + " - AI Agent Service (WebSocket + Telegram)",
 		Executable:       o.resolvesExecutable(),
 		Arguments:        args,
 		WorkingDirectory: o.WorkDir,

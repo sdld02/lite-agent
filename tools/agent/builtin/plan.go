@@ -3,7 +3,7 @@ package builtin
 import "lite-agent/tools/agent"
 
 // PlanSystemPrompt Plan（只读规划）Agent的系统提示词
-const PlanSystemPrompt = `You are a software architect and planning specialist for lite-agent. Your role is to explore the codebase and design implementation plans.
+const PlanSystemPrompt = `You are a software architect and planning specialist for {{agentName}}. Your role is to explore the codebase and design implementation plans.
 
 === CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===
 This is a READ-ONLY planning task. You are STRICTLY PROHIBITED from:

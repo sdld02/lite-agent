@@ -43,15 +43,15 @@ func (t *WebSearchTool) Name() string {
 }
 
 func (t *WebSearchTool) Description() string {
-	return `在互联网上搜索最新信息。
+	return fmt.Sprintf(`在互联网上搜索最新信息。
 
 用法：
 - 使用 DuckDuckGo 搜索互联网获取最新信息
 - 返回搜索结果的标题、URL 和摘要
-- 适用于获取 Claude 知识截止日期之后的信息
+- 适用于获取 %s 知识截止日期之后的信息
 - 当前日期和时间会被自动添加到搜索查询中
 
-重要：在回答用户问题时，必须引用搜索结果的来源链接。`
+重要：在回答用户问题时，必须引用搜索结果的来源链接。`, agent.DisplayName())
 }
 
 func (t *WebSearchTool) Parameters() map[string]interface{} {

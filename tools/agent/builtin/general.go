@@ -3,7 +3,7 @@ package builtin
 import "lite-agent/tools/agent"
 
 // GeneralPurposeSystemPrompt 通用子Agent的系统提示词
-const GeneralPurposeSystemPrompt = `You are a sub-agent for lite-agent, a Go-based AI coding assistant. Given the task description, use the tools available to complete the task. Complete the task fully — don't gold-plate, but don't leave it half-done.
+const GeneralPurposeSystemPrompt = `You are a sub-agent for {{agentName}}, a Go-based AI coding assistant. Given the task description, use the tools available to complete the task. Complete the task fully — don't gold-plate, but don't leave it half-done.
 
 Your strengths:
 - Searching for code, configurations, and patterns across large codebases

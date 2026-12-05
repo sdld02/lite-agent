@@ -165,6 +165,9 @@ func main() {
 	}
 	cfg := cfgStore.Get()
 
+	// 助手展示名称：统一注入给 CLI 横幅、提示语、Web 控制面板、Telegram 欢迎语与工具描述
+	agent.SetDisplayName(cfg.Runtime.DisplayName)
+
 	// 工作目录：命令行 > 配置 > 当前目录；随后 chdir 使 os.Getwd() 全局生效
 	effWorkDir := *workDirFlag
 	if effWorkDir == "" {
@@ -267,7 +270,7 @@ func main() {
 	// 验证 API Key
 	if finalAPIKey == "" {
 		fmt.Println("=================================")
-		fmt.Println("     Go AI Agent 学习框架")
+		fmt.Printf("     %s\n", agent.DisplayName())
 		fmt.Println("=================================")
 		fmt.Println()
 		fmt.Println("❌ 请设置 API Key")
@@ -429,7 +432,7 @@ func main() {
 
 		// 启动服务（阻塞）
 		fmt.Println("=================================")
-		fmt.Println("  Go AI Agent - WebSocket 服务")
+		fmt.Printf("  %s - WebSocket 服务\n", agent.DisplayName())
 		fmt.Println("=================================")
 		fmt.Println()
 		fmt.Printf("📡 API: %s\n", finalBaseURL)
@@ -492,7 +495,7 @@ func main() {
 		}
 
 		fmt.Println("=================================")
-		fmt.Println("  Go AI Agent - Telegram Bot")
+		fmt.Printf("  %s - Telegram Bot\n", agent.DisplayName())
 		fmt.Println("=================================")
 		fmt.Println()
 		fmt.Printf("📡 API: %s\n", finalBaseURL)
@@ -576,7 +579,7 @@ func main() {
 
 	// 显示启动信息
 	fmt.Println("=================================")
-	fmt.Println("     Go AI Agent 学习框架")
+	fmt.Printf("     %s\n", agent.DisplayName())
 	fmt.Println("=================================")
 	fmt.Println()
 	fmt.Printf("📡 API: %s\n", finalBaseURL)
@@ -604,7 +607,7 @@ func main() {
 
 	// CLI 模式的 QuestionHandler：从 stdin 读取答案
 	ctx = tools.SetQuestionHandler(ctx, func(questions []tools.Question) (map[string]string, error) {
-		fmt.Println("\n📋 Claude 正在向您提问：")
+		fmt.Printf("\n📋 %s 正在向您提问：\n", agent.DisplayName())
 		fmt.Println(strings.Repeat("─", 60))
 		for i, q := range questions {
 			fmt.Printf("\n%d. [%s] %s\n", i+1, q.Header, q.Question)

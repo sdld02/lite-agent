@@ -172,7 +172,7 @@ sudo ./bin/lite-agent service install --level=system
 ```json
 {
   "version": 1,
-  "runtime": { "mode": "both", "workDir": "/path/to/your/project", "instance": "default" },
+  "runtime": { "mode": "both", "workDir": "/path/to/your/project", "instance": "default", "displayName": "lite-agent" },
   "server":  { "enabled": true, "addr": "127.0.0.1:9090" },
   "network": { "proxy": "" },
   "llm":     { "provider": "deepseek", "apiKey": "sk-xxx", "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat" },
@@ -182,6 +182,7 @@ sudo ./bin/lite-agent service install --level=system
 ```
 
 - `runtime.mode`：`server`（仅 WebSocket）/ `telegram`（仅 Bot）/ `both`（单进程同时托管）
+- `runtime.displayName`：助手对外展示名称（默认 `lite-agent`），作用于 CLI 启动横幅与提示语、Web 控制面板标题与欢迎页、Telegram 欢迎语、子 Agent 提示词以及部分工具描述。仅影响展示，不影响服务名 `lite-agent`（launchd/systemd 标识）与配置目录
 - 配置优先级：命令行参数 > 环境变量 > config.json > 内置默认
 - Web 控制面板中修改的 LLM / Telegram 配置会自动回写到 config.json
 - `server.addr` 默认仅本机 `127.0.0.1:9090`；如需远程访问请走 SSH 隧道或反向代理

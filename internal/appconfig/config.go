@@ -22,6 +22,8 @@ const (
 	FileName = "config.json"
 	// CurrentVersion 当前配置结构版本，便于未来迁移
 	CurrentVersion = 1
+	// DefaultDisplayName 助手对外展示名称的默认值（runtime.displayName 缺失时使用）
+	DefaultDisplayName = "lite-agent"
 )
 
 // 运行模式取值
@@ -51,6 +53,9 @@ type RuntimeConfig struct {
 	WorkDir string `json:"workDir"`
 	// Instance 实例名，支持同机多实例（默认 default）
 	Instance string `json:"instance"`
+	// DisplayName 对外展示名称，出现在 CLI 横幅与提示语、Web 控制面板、
+	// Telegram 欢迎语以及部分工具描述中（默认 lite-agent）
+	DisplayName string `json:"displayName"`
 }
 
 // ServerConfig WebSocket 服务配置
@@ -110,9 +115,10 @@ func Default(homeDir string) *Config {
 	return &Config{
 		Version: CurrentVersion,
 		Runtime: RuntimeConfig{
-			Mode:     ModeCLI,
-			WorkDir:  "",
-			Instance: "default",
+			Mode:        ModeCLI,
+			WorkDir:     "",
+			Instance:    "default",
+			DisplayName: DefaultDisplayName,
 		},
 		Server: ServerConfig{
 			Enabled: false,
@@ -157,6 +163,9 @@ func Load(path, homeDir string) (*Config, error) {
 	}
 	if cfg.Runtime.Instance == "" {
 		cfg.Runtime.Instance = "default"
+	}
+	if cfg.Runtime.DisplayName == "" {
+		cfg.Runtime.DisplayName = DefaultDisplayName
 	}
 	if cfg.Log.File == "" {
 		cfg.Log.File = filepath.Join(LogDir(homeDir), "lite-agent.log")
