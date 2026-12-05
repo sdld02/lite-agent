@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -412,6 +413,12 @@ func (h *ConnectionHandler) streamHandler(sessionID string) agent.StreamEventHan
 				ToolCallProgress: &ToolCallProgressMsg{Name: event.ToolName, ArgsBytes: event.ArgsBytes},
 			})
 		case agent.EventToolCallStart:
+			// 工具执行前先落盘：工具可能重启本进程（例如 lite-agent service restart），
+			// 那之后本轮就不会再有任何代码执行，这里是最后一个能保存的时机。
+			// 否则用户最后一条消息与模型已产生的输出会随着进程被 SIGKILL 一起丢失。
+			if r := h.getRunner(sessionID); r != nil {
+				h.saveRunnerSession(r)
+			}
 			h.sendSessionMessage(sessionID, ServerMessage{
 				Type:     MsgTypeToolCall,
 				ToolCall: &ToolCallMsg{Name: event.ToolName, Args: event.ToolArgs},
@@ -453,14 +460,29 @@ func (h *ConnectionHandler) execTurn(runner *SessionRunner, userInput string, re
 
 	handler := h.streamHandler(sessionID)
 
+	// 跟踪「最后一次 flush 之后已推送给用户、但还没进 memory」的正文。
+	// EventFlush 表示该轮回复已写入 memory，此时清空累积；
+	// 若中途中断，这段内容仍然能靠 pendingContent 补存，
+	// 否则用户在界面上已经看到回复，重启后却消失了。
+	var pendingContent strings.Builder
+	trackedHandler := func(ev agent.StreamEvent) {
+		switch ev.Type {
+		case agent.EventContent:
+			pendingContent.WriteString(ev.Content)
+		case agent.EventFlush:
+			pendingContent.Reset()
+		}
+		handler(ev)
+	}
+
 	var (
 		response string
 		err      error
 	)
 	if resume {
-		response, err = runner.ag.Resume(ctx, handler)
+		response, err = runner.ag.Resume(ctx, trackedHandler)
 	} else {
-		response, err = runner.ag.RunStream(ctx, userInput, handler)
+		response, err = runner.ag.RunStream(ctx, userInput, trackedHandler)
 	}
 
 	// 等待用户输入：保存暂停状态并通知前端，不发 done
@@ -474,6 +496,20 @@ func (h *ConnectionHandler) execTurn(runner *SessionRunner, userInput string, re
 	}
 
 	if err != nil {
+		// 把尚未入库的部分回复补进 memory，再落盘。
+		// 否则「界面上已显示、但 Flush 前被中断」的那段会永久丢失。
+		if partial := pendingContent.String(); partial != "" {
+			mem := runner.ag.GetMemory()
+			mem = append(mem, agent.Message{Role: "assistant", Content: partial})
+			runner.ag.SetMemory(mem)
+		}
+		// 即使本轮失败/被取消/因重启中断，也要把 memory 中已有内容落盘。
+		// 否则用户已经看到的消息、已产生的工具调用记录会随进程消失，
+		// 表现为「重启后最后一段对话不见了」。
+		runner.sess.SetMessages(runner.ag.GetMemory())
+		if saveErr := h.store.Save(runner.sess); saveErr != nil {
+			log.Printf("中断后保存会话失败: %v", saveErr)
+		}
 		h.sendSessionMessage(sessionID, ServerMessage{
 			Type:  MsgTypeError,
 			Error: fmt.Sprintf("Agent 执行失败: %v", err),

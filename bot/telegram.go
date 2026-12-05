@@ -715,6 +715,8 @@ func (b *Bot) handleChat(chatID int64, text string) {
 			editOrThrottle(false)
 
 		case agent.EventToolCallStart:
+			// 工具执行前先落盘：工具可能重启本进程，之后本轮不会再有机会保存
+			b.saveRunnerSession(chatID)
 			// 先强制刷新流式内容到「思考中」消息，确保在工具消息之前到达
 			editOrThrottle(true)
 

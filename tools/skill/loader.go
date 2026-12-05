@@ -104,11 +104,11 @@ func (l *Loader) loadFromDir(dir string, source SkillSource) []SkillDefinition {
 	}
 
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		skillDir := filepath.Join(dir, entry.Name())
+		if !isDirOrSymlinkToDir(skillDir, entry) {
 			continue
 		}
 
-		skillDir := filepath.Join(dir, entry.Name())
 		skillFile := filepath.Join(skillDir, SkillFileName)
 
 		data, err := os.ReadFile(skillFile)
@@ -133,6 +133,26 @@ func (l *Loader) loadFromDir(dir string, source SkillSource) []SkillDefinition {
 	}
 
 	return skills
+}
+
+// isDirOrSymlinkToDir 判断目录条目是否为目录，或是否为指向目录的符号链接。
+//
+// os.ReadDir 返回的 DirEntry.IsDir() 基于 lstat 语义，对符号链接一律返回 false。
+// 因此通过软链挂载的技能目录（如 ~/.lite-agent/skills/foo -> vendor/.../foo）
+// 会被误判为普通文件而漏加载。此处对符号链接额外做一次跟随目标的 stat 判定。
+func isDirOrSymlinkToDir(path string, entry os.DirEntry) bool {
+	if entry.IsDir() {
+		return true
+	}
+	if entry.Type()&os.ModeSymlink == 0 {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		// 悬空链接或目标不可访问，视为无效条目
+		return false
+	}
+	return info.IsDir()
 }
 
 // parseSkillMarkdown 解析 SKILL.md 内容（YAML frontmatter + Markdown body）

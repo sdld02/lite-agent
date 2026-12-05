@@ -145,9 +145,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/info", s.handleInfo)
 
-	// 嵌入式静态文件（HTML 控制面板）
+	// 嵌入式静态文件（HTML 控制面板）；embeded FS 无 ModTime，由 handler 自行补 ETag 与 gzip
 	staticSub, _ := fs.Sub(staticFiles, "static")
-	mux.Handle("/", http.FileServer(http.FS(staticSub)))
+	mux.Handle("/", newStaticHandler(staticSub))
 
 	s.httpServer = &http.Server{
 		Addr:    s.addr,
@@ -165,13 +165,21 @@ func (s *Server) Start() error {
 func (s *Server) Shutdown(ctx context.Context) error {
 	log.Println("正在关闭 WebSocket 服务...")
 
+	// 第一优先：先把内存中的会话落盘。
+	// 服务管理器（launchd / kardianos）对停机有超时限制，后续步骤一旦拖到超时
+	// 就会被 SIGKILL，所以保存不能排在它们后面。
+	s.connMu.RLock()
+	for h := range s.conns {
+		h.saveAllSessions()
+	}
+	s.connMu.RUnlock()
+
 	// 停止 Telegram Bot（服务关闭，不改变持久化的 enabled 状态）
 	s.StopTelegramBot(false)
 
 	// 关闭所有活跃连接
 	s.connMu.RLock()
 	for h := range s.conns {
-		h.saveAllSessions()
 		h.cancelAllRunners()
 		h.cancel()
 		h.conn.WriteMessage(websocket.CloseMessage,

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "visual-check",
+  "evidenceKind": "automated-browser",
+  "status": "pass",
+  "visualReview": "pending",
+  "artifacts": [
+    {
+      "path": "server/static/index.html",
+      "bytes": 10940,
+      "sha256": "8aeb14633e9cd1421e73af4ec87e0c974ca13bcbd941d984e6e07316bcf1f20a"
+    },
+    {
+      "path": "server/static/app.css",
+      "bytes": 49189,
+      "sha256": "e6e57941a5e3d4f1f156f751972545ff49f8a28421cafa4fd5c72533f03b8b6c"
+    },
+    {
+      "path": "server/static/app.js",
+      "bytes": 97069,
+      "sha256": "831cf41a793dde6329270c412152335d7c679ef1d9223c401810cd6b2d5bf2a4"
+    }
+  ],
+  "chrome": {
+    "status": "available"
+  },
+  "captures": [
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "theme": "dark"
+      },
+      "path": "docs/lite-agent-panel.visual-check.1440x900.dark.png",
+      "bytes": 71534,
+      "sha256": "4610ec9b9723c22188040f979b841a7ac9cfbb52b06c12c66c28f85020fccad9"
+    },
+    {
+      "viewport": {
+        "width": 500,
+        "height": 900,
+        "theme": "dark"
+      },
+      "path": "docs/lite-agent-panel.visual-check.500x900.dark.png",
+      "bytes": 47627,
+      "sha256": "2ebfea857f8ef31cf97b84992b1ee0743ed3d119b13a921cf75be64b6c5f59f4"
+    }
+  ]
+}

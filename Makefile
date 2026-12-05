@@ -30,7 +30,7 @@ GREEN  := \033[0;32m
 CYAN   := \033[0;36m
 RESET  := \033[0m
 
-.PHONY: all build build-all clean help
+.PHONY: all build build-all clean help assets
 
 # 默认目标：构建当前平台
 all: build
@@ -76,6 +76,19 @@ service-uninstall:
 ## 查看服务状态
 service-status:
 	@./$(BUILD_DIR)/$(APP_NAME) service status
+
+## 查看静态资源体积（原始 / gzip）
+assets:
+	@echo "$(CYAN)📦 静态资源体积$(RESET)"
+	@for f in server/static/index.html server/static/app.css server/static/app.js; do \
+		if [ -f "$$f" ]; then \
+			raw=$$(wc -c < "$$f"); \
+			gz=$$(gzip -c "$$f" | wc -c); \
+			printf "  %-32s %8s B  →  %7s B (gzip)\n" "$$f" "$$raw" "$$gz"; \
+		fi \
+	done
+	@echo ""
+	@echo "  注：服务端已内置 gzip（server/static_handler.go），无需构建期压缩。"
 
 ## 清理构建产物
 clean:
