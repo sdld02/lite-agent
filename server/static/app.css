@@ -890,9 +890,9 @@ html, body {
 
 .tool-card-body pre {
   background: #090b0d;
-  padding: 9px 11px;
+  padding: 9px 11px 12px;
   border-radius: var(--radius-xs);
-  overflow-x: auto;
+  overflow: auto;
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.5;
@@ -901,7 +901,20 @@ html, body {
   margin: 0;
 }
 
-.tool-result { margin-top: 6px; }
+/* 参数区内的滚动条压细，避免横条视觉上贴住下方的「结果」标签 */
+.tool-card-body pre::-webkit-scrollbar { width: 6px; height: 6px; }
+.tool-card-body pre::-webkit-scrollbar-track { background: transparent; }
+.tool-card-body pre::-webkit-scrollbar-thumb {
+  background: #2f363d;
+  border-radius: 3px;
+  border: none;
+}
+
+.tool-result {
+  margin-top: 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+}
 .tool-body-label {
   font-size: 9.5px;
   color: var(--text-muted);
