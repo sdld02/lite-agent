@@ -31,10 +31,14 @@
 
   function messagesEl() { return document.getElementById('messages'); }
 
-  // 流式期间设为 busy：读屏会等回复结束再播报整段，而不是逐 token 刷屏
-  function setMessagesBusy(busy) {
+  // aria-busy 必须反映「当前显示的会话」是否在流式：
+  // 后台会话结束不能把前台会话的 busy 提前置 false，否则读屏会在输出未完成时开始播报。
+  function updateMessagesBusy() {
     var el = messagesEl();
-    if (el) el.setAttribute('aria-busy', busy ? 'true' : 'false');
+    if (!el) return;
+    var s = getActiveSession();
+    var ss = s ? streamStates[s.id] : null;
+    el.setAttribute('aria-busy', ss && ss.streaming ? 'true' : 'false');
   }
 
   function isNearBottom() {
@@ -611,6 +615,7 @@
     if (s && streamStates[s.id] && streamStates[s.id].streaming) {
       rebuildStreamDOM(s.id);
     }
+    updateMessagesBusy();
     updateSendButton();
   }
 
@@ -872,6 +877,10 @@
     };
 
     ws.onerror = function() { connecting = false; setStatus('disconnected'); };
+  }
+
+  function isWsOpen() {
+    return !!(state.ws && state.ws.readyState === WebSocket.OPEN);
   }
 
   function sendWS(obj) {
@@ -1218,7 +1227,7 @@
     if (!s) return null;
     var ss = getStreamState(sessionId);
     ss.streaming = true;
-    setMessagesBusy(true);
+    updateMessagesBusy();
     var visible = isSessionVisible(sessionId);
 
     var lastMsg = s.messages[s.messages.length - 1];
@@ -1549,7 +1558,7 @@
     var idx = ss.msgIdx;
     var wasVisible = isSessionVisible(sessionId);
     ss.streaming = false;
-    setMessagesBusy(false);
+    updateMessagesBusy();
     ss.rafPending = false;
     ss.toolPending = false;
     removeEl(ss.cursorEl);
@@ -1639,7 +1648,7 @@
       renderSessions();
       updateSendButton();
     }
-    setMessagesBusy(false);
+    updateMessagesBusy();
     // 流结束后按钮应自动隐藏（updateJumpButton 内部看 hasAnyStreaming）
     updateJumpButton();
   }
@@ -1737,6 +1746,11 @@
   window.cancelActiveQuestion = function() {
     var qs = getActiveQuestion();
     if (!qs) return;
+    if (!isWsOpen()) {
+      toast('连接已断开，无法取消提问', 'error');
+      ensureConnected();
+      return;
+    }
     var s = getSessionById(qs.sessionId);
     var sid = s ? resolveServerSessionId(s) : '';
     if (sid) {
@@ -1745,6 +1759,7 @@
     clearQuestion(qs.sessionId);
     var ss = getStreamState(qs.sessionId);
     ss.streaming = false;
+    updateMessagesBusy();
     toast('已取消该提问');
     updateSendButton();
   };
@@ -1758,7 +1773,7 @@
     ss.progressEl = null;
     ss.streaming = false;
     ss.rafPending = false;
-    setMessagesBusy(false);
+    updateMessagesBusy();
     ss.msgIdx = -1;
     ss.containerEl = null;
     ss.segEls = [];
@@ -1801,6 +1816,7 @@
         armStreamWatchdog(sessionId);
       }
     }
+    updateMessagesBusy();
     updateSendButton();
   }
 
@@ -2068,6 +2084,13 @@
     var qs = getActiveQuestion();
     if (!qs) return;
 
+    // 断线时保留卡片，避免答案进入内存队列后丢失
+    if (!isWsOpen()) {
+      toast('连接已断开，答案未提交；重连后再试', 'error');
+      ensureConnected();
+      return;
+    }
+
     var finalAnswers = collectAnswers(qs, -1, '');
 
     var s = getSessionById(qs.sessionId);
@@ -2081,6 +2104,7 @@
     var ss = getStreamState(qs.sessionId);
     ss.streaming = true;
     armStreamWatchdog(qs.sessionId);
+    updateMessagesBusy();
     updateSendButton();
   }
 
@@ -2115,6 +2139,14 @@
     var input = document.getElementById('input');
     var text = input.value.trim();
     if (!text) return;
+
+    // 断线时不发送：消息只会进内存队列（wsOutbox），刷新/关页就凭空消失，
+    // 服务端从未收到也不会产生回复。保留输入内容，重连后再发。
+    if (!isWsOpen()) {
+      toast('连接已断开，消息未发送；重连后再试', 'error');
+      ensureConnected();
+      return;
+    }
 
     // 提问等待中：允许直接输入自然语言作答（服务端会把它作为该提问的答案）
     var activeQuestion = getActiveQuestion();
@@ -2152,6 +2184,7 @@
       var qss = getStreamState(s.id);
       qss.streaming = true;
       armStreamWatchdog(s.id);
+      updateMessagesBusy();
       // 只追加这条回答，不重解析上面整段历史
       if (!appendMessageEl(s, echoMsg, s.messages.length - 1)) renderMessages();
       renderSessions();
@@ -2169,6 +2202,7 @@
 
     var ss = getStreamState(s.id);
     ss.streaming = true;
+    updateMessagesBusy();
 
     // 空闲看门狗：有事件到达会不断重置，不会因总时长限制而误判超时
     armStreamWatchdog(s.id);
