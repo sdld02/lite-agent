@@ -83,6 +83,7 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", etag)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
+	setStaticSecurityHeaders(w)
 
 	if etag != "" {
 		if inm := r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, etag) {
@@ -116,6 +117,32 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 	// 压缩后长度不可预知，必须去掉上游算出的 Content-Length
 	g.Header().Del("Content-Length")
 	g.ResponseWriter.WriteHeader(code)
+}
+
+// setStaticSecurityHeaders 为控制面板的静态资源补安全响应头。
+//
+// 控制面板可以驱动 shell 等工具执行命令，一旦被第三方页面用 iframe 套壳
+// （点击劫持）诱导点击，后果等同于本机命令执行，所以这里必须禁止被嵌套。
+//
+// CSP 说明：
+//   - script-src 'self'：页面只有 app.js 与 vendor 下的本地脚本，没有内联脚本；
+//   - style-src 'self'：样式在 app.css 里，已无内联 style 属性；
+//   - connect-src 需要放开 ws:/wss:，WebSocket 地址由用户在设置里自由配置。
+func setStaticSecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy",
+		"default-src 'self'; "+
+			"script-src 'self'; "+
+			"style-src 'self'; "+
+			"img-src 'self' data: https: http:; "+
+			"connect-src 'self' ws: wss:; "+
+			"frame-ancestors 'none'; "+
+			"base-uri 'none'; "+
+			"object-src 'none'; "+
+			"form-action 'self'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
 }
 
 func acceptsGzip(r *http.Request) bool {
