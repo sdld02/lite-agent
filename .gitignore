@@ -1,3 +1,6 @@
 # 编译产物
 bin/
 lite-agent
+
+# 前端视觉检查临时截图（design-taste-frontend 技能产物）
+.taste-skill/
