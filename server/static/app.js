@@ -614,6 +614,33 @@
     updateSendButton();
   }
 
+  // appendMessageEl 只增量追加一条消息，不重建整段对话。
+  // 全量重绘的代价是 O(历史消息数)：每条 assistant 消息都要重新 marked.parse +
+  // DOMPurify.sanitize，所有代码块的 data-hl 标记也随旧节点一起销毁、被重新高亮。
+  // 会话越长，发一条新消息越慢；这里把“消息增长”路径降为 O(1)。
+  // 返回 false 表示当前 DOM 与数据不一致，由调用方退回全量重绘。
+  function appendMessageEl(s, msg, idx) {
+    var container = document.getElementById('messages');
+    if (!container) return false;
+    // 容器还停在欢迎页但会话已有历史：当前 DOM 不是这个会话，不能盲目追加
+    if (container.querySelector('.welcome') && s.messages.length > 1) return false;
+
+    var holder = document.createElement('div');
+    holder.innerHTML = renderMessage(msg, idx);
+    var el = holder.firstElementChild;
+    if (!el) return false;
+
+    var welcome = container.querySelector('.welcome');
+    if (welcome) welcome.remove();
+
+    // 待回答的提问卡片必须始终排在消息末尾
+    var qCard = document.getElementById('q-inline');
+    if (qCard && qCard.parentNode === container) container.insertBefore(el, qCard);
+    else container.appendChild(el);
+    highlightCode(el);
+    return true;
+  }
+
   function convertHistoryMessages(rawMessages) {
     var frontMessages = [];
     for (var i = 0; i < rawMessages.length; i++) {
@@ -2116,7 +2143,8 @@
 
       // 本地记录为一条用户消息，保持对话记录完整
       var echo = '↩ 回答' + (curQ.header ? '「' + curQ.header + '」' : '') + '：' + text;
-      s.messages.push({ role: 'user', content: echo, reasoning: '', toolCalls: [] });
+      var echoMsg = { role: 'user', content: echo, reasoning: '', toolCalls: [] };
+      s.messages.push(echoMsg);
       s.messageCount = s.messages.length;
       s.preview = text.slice(0, 50);
       clearQuestion(s.id);
@@ -2124,7 +2152,8 @@
       var qss = getStreamState(s.id);
       qss.streaming = true;
       armStreamWatchdog(s.id);
-      renderMessages();
+      // 只追加这条回答，不重解析上面整段历史
+      if (!appendMessageEl(s, echoMsg, s.messages.length - 1)) renderMessages();
       renderSessions();
       updateSendButton();
       messagesPinned = true;
@@ -2132,7 +2161,8 @@
       return;
     }
 
-    s.messages.push({ role: 'user', content: text, reasoning: '', toolCalls: [] });
+    var userMsg = { role: 'user', content: text, reasoning: '', toolCalls: [] };
+    s.messages.push(userMsg);
     s.messageCount = s.messages.length;
     s.preview = text.slice(0, 50);
     s.name = text.slice(0, 30);
@@ -2143,7 +2173,8 @@
     // 空闲看门狗：有事件到达会不断重置，不会因总时长限制而误判超时
     armStreamWatchdog(s.id);
 
-    renderMessages();
+    // 只追加这一条（O(1)），不再为新增一条消息重绘并重解析整段历史
+    if (!appendMessageEl(s, userMsg, s.messages.length - 1)) renderMessages();
     renderSessions();
     messagesPinned = true;
     scrollToBottom();
