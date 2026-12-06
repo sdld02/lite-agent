@@ -89,6 +89,32 @@ html, body {
   outline-offset: 2px;
 }
 
+/* hidden 属性优先于组件的 display 声明（如 .telegram-status{display:flex}） */
+[hidden] { display: none !important; }
+
+/* 跳到主内容：仅键盘聚焦时出现 */
+.skip-link {
+  position: fixed;
+  top: -60px;
+  left: 12px;
+  z-index: 400;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-active);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 12.5px;
+  text-decoration: none;
+  transition: top var(--transition);
+}
+.skip-link:focus-visible { top: 10px; }
+
+/* 视觉上占据位置但不可见（用于“上一题”占位，避免按钮跳动） */
+.is-invisible { visibility: hidden; }
+
+/* 文字按钮 */
+.link-button { color: var(--accent); cursor: pointer; }
+
 /* ==========================================================================
    图标系统（内联 sprite / 24 网格 / 1.5 stroke / currentColor）
    ========================================================================== */
@@ -269,7 +295,7 @@ html, body {
 }
 
 .session-item {
-  padding: 9px 10px;
+  padding: 0 10px;
   margin: 1px 0;
   border-radius: var(--radius-xs);
   cursor: pointer;
@@ -297,9 +323,31 @@ html, body {
   background: var(--accent);
 }
 
-.session-item .info { flex: 1; min-width: 0; }
+.session-item .info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 会话名是真正的按钮：整行可点，删除按钮平级且可聚焦 */
+.session-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 9px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 
 .session-item .name {
+  display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -311,6 +359,7 @@ html, body {
 .session-item .spinner-dot { margin-right: 6px; }
 
 .session-item .meta {
+  display: block;
   font-size: 10.5px;
   font-family: var(--font-mono);
   color: var(--text-muted);
@@ -349,6 +398,7 @@ html, body {
 .sidebar-collapsed-icon {
   width: 36px;
   height: 36px;
+  padding: 0;
   border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
@@ -605,6 +655,7 @@ html, body {
   flex-direction: column;
   gap: 18px;
   scroll-behavior: smooth;
+  overscroll-behavior: contain;
 }
 
 .msg {
@@ -711,10 +762,12 @@ html, body {
 
 .msg .bubble.md-block a {
   color: var(--accent);
-  text-decoration: none;
-  border-bottom: 1px solid var(--accent-dim);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-dim);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
 }
-.msg .bubble.md-block a:hover { border-bottom-color: var(--accent); }
+.msg .bubble.md-block a:hover { text-decoration-color: var(--accent); }
 
 .msg .bubble.md-block hr {
   border: none;
@@ -1005,6 +1058,9 @@ html, body {
   font-size: 13px;
   font-family: inherit;
   resize: none;
+  /* 高度随内容自适应（Baseline 2026-06）；旧 Safari 由 JS 兜底 */
+  field-sizing: content;
+  height: auto;
   min-height: 42px;
   max-height: 160px;
   line-height: 1.5;
@@ -1012,7 +1068,6 @@ html, body {
 }
 #input:focus {
   border-color: var(--accent);
-  outline: none;
   box-shadow: 0 0 0 3px var(--accent-dim);
 }
 #input::placeholder { color: var(--text-muted); }
@@ -1153,55 +1208,91 @@ html, body {
    Toast
    ========================================================================== */
 
-.toast {
+/* popover="manual" 容器：在 top layer 里堆叠，不会被 <dialog> 盖住 */
+.toast-region {
   position: fixed;
+  inset: auto 18px auto auto;
   top: 18px;
-  right: 18px;
-  padding: 10px 14px 10px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 36px));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  z-index: 900; /* popover 不可用时的兜底层级 */
+}
+.toast-region:not(:popover-open) { display: none; }
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   font-size: 12.5px;
-  z-index: 900;
-  animation: slide-down 0.22s ease;
   background: var(--surface-raised);
   border: 1px solid var(--border);
   border-left: 2px solid var(--text-muted);
   color: var(--text);
   box-shadow: var(--shadow-lg);
-  max-width: min(420px, calc(100vw - 36px));
+  max-width: 100%;
   line-height: 1.5;
+  animation: slide-down 0.22s ease;
 }
 .toast.error { border-left-color: var(--error); }
 .toast.success { border-left-color: var(--success); }
+.toast-text { flex: 1; min-width: 0; }
+.toast-close {
+  flex-shrink: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+.toast-close:hover { color: var(--text); background: var(--surface-hover); }
 
 /* ==========================================================================
    弹层
    ========================================================================== */
 
-.modal-overlay,
-.mcp-modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(6, 7, 8, 0.72);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  animation: fade-in 0.16s ease;
-}
-.modal-overlay { z-index: 100; }
-.mcp-modal-overlay { z-index: 200; }
+/* ==========================================================================
+   弹层（原生 <dialog>）
+   ========================================================================== */
 
-.modal,
-.mcp-modal {
+/* 居中、top layer、焦点陷阱、Esc 与背景 inert 均由浏览器提供；
+   注意：不能无条件设 display，否则会覆盖 dialog 的关闭态 */
+dialog.modal {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 22px 24px 20px;
   width: 540px;
-  max-width: 100%;
+  max-width: calc(100vw - 40px);
   box-shadow: var(--shadow-lg);
   max-height: calc(100dvh - 40px);
   overflow-y: auto;
+  color: var(--text);
+  margin: auto;
+  overscroll-behavior: contain;
+}
+dialog.modal::backdrop {
+  /* ::backdrop 不继承 :root 自定义属性，直接写字面量颜色 */
+  background: rgba(6, 7, 8, 0.72);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog.modal[open] { animation: fade-in 0.16s ease; }
 }
 
 .modal h3,
@@ -1294,7 +1385,7 @@ html, body {
 }
 
 /* 确认弹层 */
-.modal-confirm { width: 420px; }
+dialog.modal.modal-confirm { width: 420px; }
 
 .modal-confirm .confirm-message {
   font-size: 12.5px;
@@ -2101,8 +2192,7 @@ html, body {
   #toolbar .actions button { padding: 6px 8px; font-size: 11px; }
   .question-card { padding: 12px 12px 12px; }
   .q-navigation button { padding: 7px 11px; }
-  .modal,
-  .mcp-modal { padding: 18px 16px 16px; }
+  dialog.modal { padding: 18px 16px 16px; }
 }
 
 /* 触屏设备：hover 不可靠，删除按钮常显 */

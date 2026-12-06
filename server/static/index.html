@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>lite-agent - 控制面板</title>
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0d0f">
@@ -10,6 +10,8 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+
+<a class="skip-link" href="#messages">跳到对话内容</a>
 
 <!-- 图标 sprite：24 网格 / 1.5 stroke / currentColor，跨平台渲染一致 -->
 <svg class="icon-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -49,25 +51,25 @@
 </svg>
 
 <div id="app">
-  <div id="sidebar">
+  <aside id="sidebar" aria-label="任务列表">
     <div class="sidebar-header">
       <div class="logo">
         <span class="dot disconnected" id="status-dot"></span>
         <h1><span data-agent-name>lite-agent</span></h1>
       </div>
       <button class="sidebar-toggle" id="sidebar-toggle" data-action="toggle-sidebar" title="折叠侧边栏" aria-label="折叠侧边栏">
-        <svg class="icon"><use href="#i-chevron-left"/></svg>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-left"/></svg>
       </button>
     </div>
     <div class="status-bar">
       <span class="status-text">
         <span id="status-text">未连接</span>
-        <button id="reconnect-btn" class="reconnect-btn" data-action="reconnect" hidden><svg class="icon icon-10"><use href="#i-refresh"/></svg> 重连</button>
+        <button id="reconnect-btn" class="reconnect-btn" data-action="reconnect" hidden><svg class="icon icon-10" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg> 重连</button>
       </span>
       <span class="addr" id="server-addr">&mdash;</span>
     </div>
     <div class="session-actions">
-      <button data-action="new-session"><svg class="icon"><use href="#i-plus"/></svg> <span class="btn-text">新建任务</span></button>
+      <button data-action="new-session"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> <span class="btn-text">新建任务</span></button>
     </div>
     <div id="session-list">
       <div class="empty-state">暂无任务</div>
@@ -78,7 +80,7 @@
     <div id="task-panel">
       <div class="task-panel-header" data-action="toggle-task-panel" role="button" tabindex="0" aria-label="折叠子任务面板">
         <div class="left">
-          <span class="toggle-arrow"><svg class="icon icon-10"><use href="#i-chevron-down"/></svg></span>
+          <span class="toggle-arrow"><svg class="icon icon-10" aria-hidden="true" focusable="false"><use href="#i-chevron-down"/></svg></span>
           <span>子任务</span>
         </div>
         <span class="task-count" id="task-count">0</span>
@@ -87,11 +89,11 @@
         <div class="empty-state compact">暂无子任务</div>
       </div>
     </div>
-  </div>
+  </aside>
 
-  <div id="main">
+  <main id="main">
     <div id="toolbar">
-      <button class="mobile-menu-btn" data-action="toggle-drawer" aria-label="打开任务列表"><svg class="icon"><use href="#i-menu"/></svg></button>
+      <button class="mobile-menu-btn" data-action="toggle-drawer" aria-label="打开任务列表" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"/></svg></button>
       <span class="session-title" id="current-session-title">选择或创建一个任务</span>
       <div class="actions">
         <button data-action="show-config" title="配置大模型和连接">设置</button>
@@ -99,9 +101,9 @@
         <button class="danger" data-action="delete-current-session" title="删除当前任务">删除任务</button>
       </div>
     </div>
-    <div id="messages" aria-label="对话内容">
+    <div id="messages" role="log" aria-live="polite" aria-relevant="additions text" aria-busy="false" aria-label="对话内容">
       <div class="welcome">
-        <div class="icon"><svg class="icon-hero"><use href="#i-spark"/></svg></div>
+        <div class="icon"><svg class="icon-hero" aria-hidden="true" focusable="false"><use href="#i-spark"/></svg></div>
         <h2><span data-agent-name>lite-agent</span> 控制面板</h2>
         <p>通过 WebSocket 连接到 <span data-agent-name>lite-agent</span> 服务，创建多个并行任务，实时查看 AI 执行过程</p>
         <div class="hints">
@@ -112,25 +114,24 @@
       </div>
     </div>
     <button class="jump-latest" id="jump-latest" data-action="jump-latest" hidden>
-      <svg class="icon icon-12"><use href="#i-chevron-down"/></svg>
+      <svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-chevron-down"/></svg>
       <span>回到最新</span>
     </button>
     <div id="input-area">
-      <div class="input-row">
-        <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行..." rows="1"></textarea>
-        <button id="stop-btn" data-action="stop-streaming" title="停止生成">停止</button>
-        <button id="send-btn" data-action="send-message">发送</button>
-      </div>
+      <form class="input-row" id="input-form">
+        <textarea id="input" aria-label="消息输入" placeholder="输入消息，Enter 发送，Shift+Enter 换行..." rows="1"></textarea>
+        <button id="stop-btn" type="button" data-action="stop-streaming" title="停止生成">停止</button>
+        <button id="send-btn" type="submit">发送</button>
+      </form>
     </div>
-  </div>
+  </main>
 </div>
 
-<div class="modal-overlay" id="config-modal" style="display:none">
-  <div class="modal">
-    <h3>配置</h3>
+<dialog class="modal" id="config-modal" aria-labelledby="config-title">
+    <h3 id="config-title">配置</h3>
 
-    <label>LLM 提供者</label>
-    <select id="cfg-provider" data-action-change="provider-change">
+    <label for="cfg-provider">LLM 提供者</label>
+    <select id="cfg-provider" data-action-change="provider-change" autofocus>
       <option value="custom">自定义</option>
       <option value="openai">OpenAI (GPT-4o)</option>
       <option value="deepseek">DeepSeek (Flash)</option>
@@ -140,30 +141,30 @@
       <option value="ollama">Ollama (本地)</option>
     </select>
 
-    <label>API Base URL</label>
+    <label for="cfg-base-url">API Base URL</label>
     <input id="cfg-base-url" type="text" placeholder="https://api.openai.com/v1">
 
-    <label>API Key</label>
+    <label for="cfg-api-key">API Key</label>
     <input id="cfg-api-key" type="password" placeholder="sk-...">
 
-    <label>模型名称</label>
+    <label for="cfg-model">模型名称</label>
     <input id="cfg-model" type="text" placeholder="gpt-4o">
 
-    <label>WebSocket 地址</label>
+    <label for="cfg-url">WebSocket 地址</label>
     <input id="cfg-url" type="text" value="ws://localhost:9090/ws" placeholder="ws://localhost:9090/ws">
 
     <!-- Telegram Bot 配置 -->
     <div class="config-section">
       <div class="section-title">Telegram Bot</div>
 
-      <label>Bot Token</label>
+      <label for="cfg-tg-token">Bot Token</label>
       <div class="field-row">
         <input id="cfg-tg-token" type="password" placeholder="123456:ABC-DEF">
         <button class="btn-ghost" data-action="toggle-tg-token">显示</button>
       </div>
       <p class="hint-text">在 Telegram 找 <code>@BotFather</code>，发送 <code>/newbot</code> 创建</p>
 
-      <div class="telegram-status stopped" id="tg-status" style="display:none;">
+      <div class="telegram-status stopped" id="tg-status" hidden>
         <span class="status-dot"></span>
         <span id="tg-status-text">未启动</span>
       </div>
@@ -180,7 +181,7 @@
       <div class="mcp-server-list" id="mcp-server-list">
         <div class="empty-state compact">加载中...</div>
       </div>
-      <button class="mcp-add-btn" data-action="show-mcp-form" data-index="-1"><svg class="icon"><use href="#i-plus"/></svg> 添加 MCP 服务器</button>
+      <button class="mcp-add-btn" data-action="show-mcp-form" data-index="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> 添加 MCP 服务器</button>
       <div class="mcp-hint">仅管理用户级配置（~/.lite-agent/mcp.json），保存后立即生效。</div>
     </div>
 
@@ -188,53 +189,49 @@
       <button class="secondary" data-action="close-config">取消</button>
       <button class="primary" data-action="save-config">保存并连接</button>
     </div>
-  </div>
-</div>
+</dialog>
 
 <!-- MCP 服务器编辑弹层 -->
-<div class="mcp-modal-overlay" id="mcp-server-modal" style="display:none">
-  <div class="mcp-modal">
+<dialog class="modal mcp-modal" id="mcp-server-modal" aria-labelledby="mcp-form-title">
     <h3 id="mcp-form-title">添加 MCP 服务器</h3>
     <input type="hidden" id="mcp-edit-index" value="-1">
 
-    <label>服务器名称 <span class="req">*</span></label>
-    <input id="mcp-name" type="text" placeholder="如: filesystem, github, postgres">
+    <label for="mcp-name">服务器名称 <span class="req">*</span></label>
+    <input id="mcp-name" type="text" placeholder="如: filesystem, github, postgres" autofocus>
 
-    <label>命令 <span class="req">*</span></label>
+    <label for="mcp-command">命令 <span class="req">*</span></label>
     <input id="mcp-command" type="text" placeholder="如: npx, uvx, node, /path/to/binary">
 
-    <label>参数（每行一个）</label>
+    <label for="mcp-args">参数（每行一个）</label>
     <textarea id="mcp-args" rows="3" placeholder="-y&#10;@anthropic-ai/mcp-server-filesystem&#10;/path/to/dir"></textarea>
 
     <label>环境变量</label>
     <div class="env-kv-list" id="mcp-env-list"></div>
-    <button class="btn-add-env" data-action="add-env-row"><svg class="icon"><use href="#i-plus"/></svg> 添加环境变量</button>
+    <button class="btn-add-env" data-action="add-env-row"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> 添加环境变量</button>
 
     <div class="modal-buttons">
       <button class="secondary" data-action="close-mcp-form">取消</button>
       <button class="primary" data-action="save-mcp-form">保存</button>
     </div>
-  </div>
-</div>
+</dialog>
 
 <!-- 移动端抽屉遮罩 -->
 <div class="drawer-backdrop" id="drawer-backdrop" data-action="close-drawer"></div>
 
 <!-- ====== 确认弹层 ====== -->
-<div class="modal-overlay" id="confirm-modal" style="display:none">
-  <div class="modal modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+<dialog class="modal modal-confirm" id="confirm-modal" aria-labelledby="confirm-title">
     <h3 id="confirm-title">确认操作</h3>
     <p class="confirm-message" id="confirm-message"></p>
     <div class="modal-buttons">
-      <button class="secondary" data-action="confirm-no">取消</button>
+      <button class="secondary" data-action="confirm-no" autofocus>取消</button>
       <button class="primary btn-danger" data-action="confirm-yes">确定删除</button>
     </div>
-  </div>
-</div>
+</dialog>
+
+<div class="toast-region" id="toast-region" role="region" aria-label="通知" aria-live="polite" aria-relevant="additions" popover="manual"></div>
 
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
-<script src="vendor/highlight.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

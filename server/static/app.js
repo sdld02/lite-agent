@@ -9,6 +9,19 @@
     hljs.configure({ ignoreUnescapedHTML: true });
   }
 
+  // 外链在新标签打开（否则会把控制面板顶掉），图片懒加载且不带 referrer
+  if (typeof DOMPurify !== 'undefined' && DOMPurify.addHook) {
+    DOMPurify.addHook('afterSanitizeAttributes', function (node) {
+      if (node.tagName === 'A') {
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener noreferrer');
+      } else if (node.tagName === 'IMG') {
+        node.setAttribute('loading', 'lazy');
+        node.setAttribute('referrerpolicy', 'no-referrer');
+      }
+    });
+  }
+
   // ========== SCROLL PIN ==========
   // 规则：默认跟随最新输出；用户主动向上翻则停在原位；回到底部后恢复跟随。
   // 关键点：程序自身滚动也会触发 scroll 事件，必须用标志位区分——
@@ -17,6 +30,12 @@
   var suppressScrollSync = false;
 
   function messagesEl() { return document.getElementById('messages'); }
+
+  // 流式期间设为 busy：读屏会等回复结束再播报整段，而不是逐 token 刷屏
+  function setMessagesBusy(busy) {
+    var el = messagesEl();
+    if (el) el.setAttribute('aria-busy', busy ? 'true' : 'false');
+  }
 
   function isNearBottom() {
     var el = messagesEl();
@@ -150,7 +169,8 @@
   }
 
   var tgState = {
-    token: localStorage.getItem('lite_agent_tg_token') || '',
+    token: '',        // 仅内存：不写 localStorage，持久化由服务端负责
+    hasToken: false,  // 服务端已保存 Token（消息里只给脱敏值）
     status: 'stopped',
     username: '',
     error: ''
@@ -502,7 +522,7 @@
     // 重建列表时保住键盘焦点，否则每轮刷新都会把焦点扔回 body
     var prevFocusId = null;
     var af = document.activeElement;
-    if (af && af.classList && af.classList.contains('session-item') && list.contains(af)) {
+    if (af && af.classList && af.classList.contains('session-open') && list.contains(af)) {
       prevFocusId = af.getAttribute('data-id');
     }
     if (state.sessions.length === 0) {
@@ -514,12 +534,14 @@
         var activeClass = s.id === state.activeSessionId ? ' active' : '';
         var ss = streamStates[s.id];
         var isStreaming = ss && ss.streaming;
-        html += '<div class="session-item' + activeClass + '" data-action="switch-session" data-id="' + escHtml(s.id) + '" role="button" tabindex="0">';
-        html += '<div class="info"><div class="name">';
+        html += '<div class="session-item' + activeClass + '">';
+        html += '<button type="button" class="session-open" data-action="switch-session" data-id="' + escHtml(s.id) + '">';
+        html += '<span class="info"><span class="name">';
         if (isStreaming) html += '<span class="spinner-dot"></span>';
-        html += escHtml(s.name) + '</div>';
-        html += '<div class="meta">' + s.messageCount + ' 条消息</div></div>';
-        html += '<button class="delete-btn" data-action="delete-session" data-id="' + escHtml(s.id) + '" title="删除"><svg class="icon icon-12"><use href="#i-close"/></svg></button>';
+        html += escHtml(s.name) + '</span>';
+        html += '<span class="meta">' + s.messageCount + ' 条消息</span></span>';
+        html += '</button>';
+        html += '<button type="button" class="delete-btn" data-action="delete-session" data-id="' + escHtml(s.id) + '" title="删除" aria-label="删除任务"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></button>';
         html += '</div>';
       }
       list.innerHTML = html;
@@ -528,7 +550,7 @@
     document.getElementById('current-session-title').textContent = active ? active.name : '选择或创建一个任务';
     renderCollapsedIcons();
     if (prevFocusId) {
-      var items = list.querySelectorAll('.session-item');
+      var items = list.querySelectorAll('.session-open');
       for (var k = 0; k < items.length; k++) {
         if (items[k].getAttribute('data-id') === prevFocusId) {
           try { items[k].focus(); } catch (e) {}
@@ -552,7 +574,7 @@
       if (existingDt[di].open) openedReasoning.push(di);
     }
     if (!s || !s.messages || s.messages.length === 0) {
-      container.innerHTML = '<div class="welcome"><div class="icon"><svg class="icon-hero"><use href="#i-spark"/></svg></div><h2>' + escHtml(AGENT_NAME) + ' 控制面板</h2><p>通过 WebSocket 连接到 ' + escHtml(AGENT_NAME) + ' 服务，创建多个并行任务，实时查看 AI 执行过程</p><div class="hints"><span class="hint" data-action="send-hint" data-text="帮我分析这个项目的代码结构" role="button" tabindex="0">分析项目结构</span><span class="hint" data-action="send-hint" data-text="帮我写一个 HTTP 服务器" role="button" tabindex="0">编写代码</span><span class="hint" data-action="send-hint" data-text="统计所有 Go 文件的代码行数" role="button" tabindex="0">代码统计</span></div></div>';
+      container.innerHTML = '<div class="welcome"><div class="icon"><svg class="icon-hero" aria-hidden="true" focusable="false"><use href="#i-spark"/></svg></div><h2>' + escHtml(AGENT_NAME) + ' 控制面板</h2><p>通过 WebSocket 连接到 ' + escHtml(AGENT_NAME) + ' 服务，创建多个并行任务，实时查看 AI 执行过程</p><div class="hints"><span class="hint" data-action="send-hint" data-text="帮我分析这个项目的代码结构" role="button" tabindex="0">分析项目结构</span><span class="hint" data-action="send-hint" data-text="帮我写一个 HTTP 服务器" role="button" tabindex="0">编写代码</span><span class="hint" data-action="send-hint" data-text="统计所有 Go 文件的代码行数" role="button" tabindex="0">代码统计</span></div></div>';
     } else {
       var html = '';
       for (var i = 0; i < s.messages.length; i++) {
@@ -654,10 +676,10 @@
             var zhName = TOOL_NAMES_ZH[seg.name] || seg.name;
             var intent = (seg.args && seg.args.intent) ? seg.args.intent : '';
             html += '<div class="tool-card' + (seg.open ? ' open' : '') + '" data-seg-index="' + s + '">';
-            html += '<div class="tool-card-header" data-action="toggle-tool-card" role="button" tabindex="0"><span class="tool-icon"><svg class="icon icon-12"><use href="#i-terminal"/></svg></span>';
+            html += '<div class="tool-card-header" data-action="toggle-tool-card" role="button" tabindex="0"><span class="tool-icon"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-terminal"/></svg></span>';
             html += '<div class="tool-info"><span class="tool-name">' + escHtml(zhName) + '</span>';
             if (intent) html += '<span class="tool-intent">· ' + escHtml(intent) + '</span>';
-            html += '</div><span class="tool-arrow"><svg class="icon icon-10"><use href="#i-chevron-down"/></svg></span></div>';
+            html += '</div><span class="tool-arrow"><svg class="icon icon-10" aria-hidden="true" focusable="false"><use href="#i-chevron-down"/></svg></span></div>';
             html += '<div class="tool-card-body"><div class="tool-body-label">参数</div><pre>' + escHtml(JSON.stringify(seg.args, null, 2)) + '</pre>';
             if (seg.result !== undefined) {
               html += '<div class="tool-result"><div class="tool-result-label">结果</div><pre class="' + (seg.error ? 'error' : 'success') + '">' + escHtml(seg.result) + '</pre></div>';
@@ -673,10 +695,10 @@
             var zhName = TOOL_NAMES_ZH[tc.name] || tc.name;
             var intent = (tc.args && tc.args.intent) ? tc.args.intent : '';
             html += '<div class="tool-card' + (tc.open ? ' open' : '') + '" data-tool-index="' + t + '">';
-            html += '<div class="tool-card-header" data-action="toggle-tool-card" role="button" tabindex="0"><span class="tool-icon"><svg class="icon icon-12"><use href="#i-terminal"/></svg></span>';
+            html += '<div class="tool-card-header" data-action="toggle-tool-card" role="button" tabindex="0"><span class="tool-icon"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-terminal"/></svg></span>';
             html += '<div class="tool-info"><span class="tool-name">' + escHtml(zhName) + '</span>';
             if (intent) html += '<span class="tool-intent">· ' + escHtml(intent) + '</span>';
-            html += '</div><span class="tool-arrow"><svg class="icon icon-10"><use href="#i-chevron-down"/></svg></span></div>';
+            html += '</div><span class="tool-arrow"><svg class="icon icon-10" aria-hidden="true" focusable="false"><use href="#i-chevron-down"/></svg></span></div>';
             html += '<div class="tool-card-body"><div class="tool-body-label">参数</div><pre>' + escHtml(JSON.stringify(tc.args, null, 2)) + '</pre>';
             if (tc.result !== undefined) {
               html += '<div class="tool-result"><div class="tool-result-label">结果</div><pre class="' + (tc.error ? 'error' : 'success') + '">' + escHtml(tc.result) + '</pre></div>';
@@ -714,11 +736,36 @@
     }
   }
 
+  // highlight.js 129KB，只有真的渲染代码块时才需要：按需注入，失败则静默降级。
+  var hljsLoading = null;
+  var hljsFailed = false;
+
+  function ensureHljs() {
+    if (typeof hljs !== 'undefined') return Promise.resolve();
+    if (hljsLoading) return hljsLoading;
+    hljsLoading = new Promise(function (resolve) {
+      var s = document.createElement('script');
+      s.src = 'vendor/highlight.min.js';
+      s.onload = function () {
+        if (typeof hljs !== 'undefined') hljs.configure({ ignoreUnescapedHTML: true });
+        resolve();
+      };
+      s.onerror = function () { hljsFailed = true; resolve(); };
+      document.head.appendChild(s);
+    });
+    return hljsLoading;
+  }
+
   // 代码高亮分片执行。
   // 一次渲染几百个代码块（打开 365 条历史消息就是这种情况）会长时间占住
   // 主线程，页面看起来像“卡死”。这里先同步处理几个，剩下的一帧几个慢慢补。
   function highlightCode(root) {
-    if (!root || typeof hljs === 'undefined') return;
+    if (!root) return;
+    if (typeof hljs === 'undefined') {
+      if (hljsFailed || !root.querySelector('pre code')) return;
+      ensureHljs().then(function () { highlightCode(root); });
+      return;
+    }
     var nodes = root.querySelectorAll('pre code:not([data-hl])');
     if (!nodes.length) return;
     var queue = Array.prototype.slice.call(nodes);
@@ -1098,9 +1145,8 @@
           tgState.status = msg.telegram_config.status || 'stopped';
           tgState.username = msg.telegram_config.username || '';
           tgState.error = msg.telegram_config.error || '';
-          if (msg.telegram_config.token && !tgState.token) {
-            tgState.token = msg.telegram_config.token;
-          }
+          // 服务端返回的 token 是脱敏值，只当作“已配置”标记，绝不回填输入框
+          tgState.hasToken = !!msg.telegram_config.token;
           updateTgStatusUI();
         }
         break;
@@ -1145,6 +1191,7 @@
     if (!s) return null;
     var ss = getStreamState(sessionId);
     ss.streaming = true;
+    setMessagesBusy(true);
     var visible = isSessionVisible(sessionId);
 
     var lastMsg = s.messages[s.messages.length - 1];
@@ -1174,7 +1221,7 @@
       if (visible && !ss.containerEl) {
         ss.containerEl = document.getElementById('stream-' + sessionId + '-' + ss.msgIdx);
         if (ss.containerEl) {
-          ss.containerEl.innerHTML = '';
+          ss.containerEl.replaceChildren();
           ss.segEls = [];
           ss.cursorEl = null;
           ss.progressEl = null;
@@ -1197,10 +1244,10 @@
     card.setAttribute('data-tool-name', seg.name);
     if (segIndex !== undefined && segIndex !== null) card.setAttribute('data-seg-index', segIndex);
     var headerHtml = '<div class="tool-card-header" data-action="toggle-tool-card" role="button" tabindex="0">' +
-      '<span class="tool-icon"><svg class="icon icon-12"><use href="#i-terminal"/></svg></span>' +
+      '<span class="tool-icon"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-terminal"/></svg></span>' +
       '<div class="tool-info"><span class="tool-name">' + escHtml(zhName) + '</span>';
     if (intent) headerHtml += '<span class="tool-intent">· ' + escHtml(intent) + '</span>';
-    headerHtml += '</div><span class="tool-arrow"><svg class="icon icon-10"><use href="#i-chevron-down"/></svg></span></div>';
+    headerHtml += '</div><span class="tool-arrow"><svg class="icon icon-10" aria-hidden="true" focusable="false"><use href="#i-chevron-down"/></svg></span></div>';
     var resultHtml;
     if (seg.result !== undefined) {
       resultHtml = '<div class="tool-result"><div class="tool-result-label">结果</div><pre class="' + (seg.error ? 'error' : 'success') + '">' + escHtml(seg.result) + '</pre></div>';
@@ -1475,6 +1522,7 @@
     var idx = ss.msgIdx;
     var wasVisible = isSessionVisible(sessionId);
     ss.streaming = false;
+    setMessagesBusy(false);
     ss.rafPending = false;
     ss.toolPending = false;
     removeEl(ss.cursorEl);
@@ -1564,6 +1612,7 @@
       renderSessions();
       updateSendButton();
     }
+    setMessagesBusy(false);
     // 流结束后按钮应自动隐藏（updateJumpButton 内部看 hasAnyStreaming）
     updateJumpButton();
   }
@@ -1682,6 +1731,7 @@
     ss.progressEl = null;
     ss.streaming = false;
     ss.rafPending = false;
+    setMessagesBusy(false);
     ss.msgIdx = -1;
     ss.containerEl = null;
     ss.segEls = [];
@@ -1809,7 +1859,7 @@
 
     var navHtml = '<button class="btn-cancel" data-action="cancel-question">取消提问</button>';
     if (qs.questions.length > 1) {
-      navHtml += '<button class="btn-back" data-action="nav-prev"' + (qs.currentIdx === 0 ? ' style="visibility:hidden"' : '') + '>上一题</button>';
+      navHtml += '<button class="btn-back' + (qs.currentIdx === 0 ? ' is-invisible' : '') + '" data-action="nav-prev" type="button">上一题</button>';
     }
     if (isLast) {
       navHtml += '<button class="btn-submit" data-action="submit-answers" id="q-submit-btn">提交答案</button>';
@@ -1819,7 +1869,7 @@
 
     return '<div class="msg question-inline" id="q-inline" data-q-session="' + escHtml(qs.sessionId) + '">' +
       '<div class="question-card">' +
-      '<h2><span class="q-icon"><svg class="icon icon-12"><use href="#i-spark"/></svg></span> 需要你的选择</h2>' +
+      '<h2><span class="q-icon"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-spark"/></svg></span> 需要你的选择</h2>' +
       '<div class="q-subtitle"><span class="q-waiting-dot"></span>Agent 正在等待你的回答（已等待 <span id="q-elapsed">' + formatElapsed(Date.now() - qs.createdAt) + '</span>），也可直接在下方输入框用自然语言回答</div>' +
       (qs.questions.length > 1 ? '<div class="q-progress">' + progressHtml + '</div>' : '') +
       '<div class="q-block">' +
@@ -2020,13 +2070,18 @@
     delete pendingMessages[frontendSessionId];
   }
 
+  // IME 安全回车：中文/日文/韩文输入法用 Enter 确认候选词，此时 isComposing 为 true。
+  // Safari 存在 compositionend 早于确认键 keydown 的事件顺序问题（WebKit bug 165004），
+  // 因此额外用 keyCode === 229 与 compositionend 时间戳兜底。
+  var lastCompositionEndAt = null;
+
   window.onInputKey = function(e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage();
-      return false;
-    }
-    return true;
+    if (e.key !== 'Enter' || e.shiftKey) return true;
+    e.preventDefault();
+    if (e.isComposing || e.keyCode === 229) return false;
+    if (lastCompositionEndAt !== null && Math.abs(e.timeStamp - lastCompositionEndAt) < 50) return false;
+    sendMessage();
+    return false;
   };
 
   window.sendMessage = function() {
@@ -2125,24 +2180,65 @@
   var sidebarCollapsed = localStorage.getItem('lite_agent_sidebar_collapsed') === 'true';
   var taskPanelCollapsed = localStorage.getItem('lite_agent_task_panel_collapsed') === 'true';
 
-  // 移动端抽屉：只在窄屏使用，桌面端是常驻侧栏
-  window.toggleDrawer = function () {
+  // 移动端抽屉：只在窄屏使用，桌面端是常驻侧栏。
+  // 关闭态把侧栏设为 inert（等效原生 dialog 的不可交互），打开态把主区域设为 inert，
+  // 这样不可见的控件不会被 Tab 命中，背后内容也不会被误操作。
+  var drawerMQ = window.matchMedia('(max-width: 640px)');
+
+  function isMobileDrawer() { return drawerMQ.matches; }
+
+  function setDrawerState(open) {
     var sb = document.getElementById('sidebar');
     var bd = document.getElementById('drawer-backdrop');
+    var main = document.getElementById('main');
+    var menuBtn = document.querySelector('.mobile-menu-btn');
     if (!sb) return;
-    var open = sb.classList.toggle('drawer-open');
+    sb.classList.toggle('drawer-open', open);
     if (bd) bd.classList.toggle('show', open);
+    if (isMobileDrawer()) {
+      sb.inert = !open;
+      if (main) main.inert = open;
+    } else {
+      // 桌面端侧栏常驻：任何时候都不能 inert
+      sb.inert = false;
+      if (main) main.inert = false;
+    }
+    if (menuBtn) menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  // 断点变化时必须清理 inert，否则从窄屏拉到桌面会留下一个不可交互的主区域
+  function onDrawerBreakpointChange() {
+    var sb = document.getElementById('sidebar');
+    var main = document.getElementById('main');
+    if (!sb) return;
+    if (!isMobileDrawer() || !sb.classList.contains('drawer-open')) {
+      sb.inert = false;
+      if (main) main.inert = false;
+    }
+  }
+  if (drawerMQ.addEventListener) drawerMQ.addEventListener('change', onDrawerBreakpointChange);
+  else if (drawerMQ.addListener) drawerMQ.addListener(onDrawerBreakpointChange);
+
+  window.toggleDrawer = function () {
+    var sb = document.getElementById('sidebar');
+    if (!sb) return;
+    var open = !sb.classList.contains('drawer-open');
+    setDrawerState(open);
     if (open) {
-      var first = sb.querySelector('.session-item, [data-action="new-session"]');
+      var first = sb.querySelector('.session-open, [data-action="new-session"]');
       if (first) { try { first.focus(); } catch (e) {} }
     }
   };
 
   window.closeDrawer = function () {
     var sb = document.getElementById('sidebar');
-    var bd = document.getElementById('drawer-backdrop');
-    if (sb) sb.classList.remove('drawer-open');
-    if (bd) bd.classList.remove('show');
+    // 桌面端 switchSession 也会调用：不是打开态就直接返回，避免抢焦点
+    if (!sb || !sb.classList.contains('drawer-open')) return;
+    setDrawerState(false);
+    if (isMobileDrawer()) {
+      var menuBtn = document.querySelector('.mobile-menu-btn');
+      if (menuBtn) { try { menuBtn.focus(); } catch (e) {} }
+    }
   };
 
   window.toggleSidebar = function() {
@@ -2171,11 +2267,11 @@
   function renderCollapsedIcons() {
     var container = document.getElementById('sidebar-collapsed-icons');
     if (!container) return;
-    if (!sidebarCollapsed) { container.innerHTML = ''; return; }
+    if (!sidebarCollapsed) { container.replaceChildren(); return; }
 
     var html = '';
     // 新建任务图标
-    html += '<div class="sidebar-collapsed-icon" data-action="new-session" role="button" tabindex="0" title="新建任务"><svg class="icon"><use href="#i-plus"/></svg></div>';
+    html += '<button type="button" class="sidebar-collapsed-icon" data-action="new-session" title="新建任务" aria-label="新建任务"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg></button>';
 
     // 各 session 图标（最多显示 8 个）
     var max = Math.min(state.sessions.length, 8);
@@ -2188,8 +2284,8 @@
       if (ss && ss.streaming) {
         countBadge = '<span class="icon-count">●</span>';
       }
-      html += '<div class="sidebar-collapsed-icon' + activeClass + '" data-action="switch-session" data-id="' + escHtml(s.id) + '" role="button" tabindex="0" title="' + escHtml(s.name) + '">';
-      html += escHtml(label) + countBadge + '</div>';
+      html += '<button type="button" class="sidebar-collapsed-icon' + activeClass + '" data-action="switch-session" data-id="' + escHtml(s.id) + '" title="' + escHtml(s.name) + '" aria-label="切换到 ' + escHtml(s.name) + '">';
+      html += escHtml(label) + countBadge + '</button>';
     }
     if (state.sessions.length > 8) {
       html += '<div class="sidebar-collapsed-icon" title="还有 ' + (state.sessions.length - 8) + ' 个任务">…</div>';
@@ -2370,90 +2466,59 @@
     if (next) next.focus();
   });
 
-  // ========== MODAL INFRASTRUCTURE ==========
-  // 统一处理：焦点移入/恢复、Tab 焦点陷阱、Esc 关闭、点遮罩关闭。
-  // 用栈保存打开的弹层：从「设置」里再开 MCP 子弹层时，关掉子弹层要回到设置，
-  // 否则 activeModal 被置空，Esc / 遮罩点击 / Tab 焦点陷阱会一起失效。
-  var modalStack = [];
+  // ========== DIALOG INFRASTRUCTURE ==========
+  // 三处弹层统一用原生 <dialog> + showModal()：背景 inert、焦点陷阱、Esc 关闭、
+  // 焦点归还、top layer 都由浏览器负责。这里只补原生没覆盖的两件事：
+  // 点遮罩关闭（Safari 尚不支持 closedby="any"）与关闭时的业务回调。
 
-  function topModal() {
-    return modalStack.length ? modalStack[modalStack.length - 1] : null;
-  }
+  function dialogById(id) { return document.getElementById(id); }
 
-  function openOverlay(overlayEl, onClose) {
-    if (!overlayEl) return;
-    var prevFocus = document.activeElement;
-    overlayEl.style.display = 'flex';
-    // 同一个弹层重复 open 时先移除旧条目，避免栈里堆叠
-    for (var i = modalStack.length - 1; i >= 0; i--) {
-      if (modalStack[i].el === overlayEl) modalStack.splice(i, 1);
+  // ::backdrop 的点击事件 target 就是 dialog 本身，但点 dialog 自身的内边距
+  // 同样也是 dialog，必须用坐标判断，否则按在留白处也会被当成“点遮罩”关掉。
+  function bindLightDismiss(dialog, onDismiss) {
+    if (!dialog) return;
+    var pressedOutside = false;
+    function isOutside(e) {
+      var r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     }
-    modalStack.push({ el: overlayEl, prevFocus: prevFocus, onClose: onClose || null });
-    var focusable = overlayEl.querySelector(
-      'input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'
-    );
-    if (focusable) { try { focusable.focus(); } catch (e) {} }
+    dialog.addEventListener('pointerdown', function (e) { pressedOutside = isOutside(e); });
+    dialog.addEventListener('pointerup', function (e) {
+      var outside = pressedOutside && isOutside(e);
+      pressedOutside = false;
+      if (outside) onDismiss();
+    });
   }
 
-  function closeOverlay(overlayEl) {
-    if (!overlayEl) return;
-    overlayEl.style.display = 'none';
-    for (var i = modalStack.length - 1; i >= 0; i--) {
-      if (modalStack[i].el !== overlayEl) continue;
-      var entry = modalStack.splice(i, 1)[0];
-      // 只有关掉的是栈顶时才恢复焦点；下层弹层重新成为栈顶，Esc 等交互继续可用
-      if (i === modalStack.length) {
-        if (entry.prevFocus && entry.prevFocus.focus) { try { entry.prevFocus.focus(); } catch (e) {} }
-      }
-      break;
+  function openDialog(dialog) {
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', ''); // 极老浏览器兜底：至少能显示
     }
   }
 
-  function trapTabKey(e) {
-    var m = topModal();
-    if (!m) return;
-    var nodes = m.el.querySelectorAll(
-      'a[href], button:not([disabled]), input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    );
-    if (!nodes.length) return;
-    var first = nodes[0];
-    var last = nodes[nodes.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
+  function closeDialog(dialog) {
+    if (!dialog) return;
+    if (typeof dialog.close === 'function') {
+      if (dialog.open) dialog.close();
+    } else {
+      dialog.removeAttribute('open');
     }
   }
 
-  document.addEventListener('keydown', function (e) {
-    var m = topModal();
-    if (!m) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      if (m.onClose) m.onClose();
-      else closeOverlay(m.el);
-      return;
+  function bindDialogs() {
+    var confirmModal = dialogById('confirm-modal');
+    // Esc / 浏览器返回手势关闭确认框时，必须丢弃待执行回调（等价于“取消”）
+    if (confirmModal) {
+      confirmModal.addEventListener('cancel', function () { confirmCallback = null; });
     }
-    if (e.key === 'Tab') trapTabKey(e);
-  });
-
-  // 点遮罩关闭（点在弹层本体上不关闭）
-  function bindOverlayBackdrop() {
-    var overlays = document.querySelectorAll('.modal-overlay, .mcp-modal-overlay');
-    for (var i = 0; i < overlays.length; i++) {
-      (function (el) {
-        el.addEventListener('mousedown', function (e) {
-          var m = topModal();
-          if (e.target === el && m && m.el === el) {
-            if (m.onClose) m.onClose();
-            else closeOverlay(el);
-          }
-        });
-      })(overlays[i]);
-    }
+    bindLightDismiss(confirmModal, function () { window.closeConfirm(false); });
+    bindLightDismiss(dialogById('config-modal'), function () { window.closeConfig(); });
+    bindLightDismiss(dialogById('mcp-server-modal'), function () { window.closeMCPServerForm(); });
   }
+
 
   // ========== CONFIRM DIALOG ==========
   var confirmCallback = null;
@@ -2461,17 +2526,14 @@
   window.confirmAction = function (message, onConfirm) {
     confirmCallback = onConfirm || null;
     document.getElementById('confirm-message').textContent = message;
-    var modal = document.getElementById('confirm-modal');
-    openOverlay(modal, function () { window.closeConfirm(false); });
-    // 破坏性操作默认聚焦「取消」，避免误确认
-    var cancelBtn = modal.querySelector('.secondary');
-    if (cancelBtn) { try { cancelBtn.focus(); } catch (e) {} }
+    // 破坏性操作默认聚焦「取消」：由取消按钮上的 autofocus 交给浏览器处理
+    openDialog(dialogById('confirm-modal'));
   };
 
   window.closeConfirm = function (ok) {
     var cb = confirmCallback;
     confirmCallback = null;
-    closeOverlay(document.getElementById('confirm-modal'));
+    closeDialog(dialogById('confirm-modal'));
     if (ok && cb) cb();
   };
 
@@ -2489,11 +2551,11 @@
     document.getElementById('cfg-base-url').value = llmState.baseUrl;
     document.getElementById('cfg-api-key').value = llmState.apiKey;
     document.getElementById('cfg-model').value = llmState.model;
-    openOverlay(document.getElementById('config-modal'), closeConfig);
+    openDialog(dialogById('config-modal'));
 
-    var savedTgToken = localStorage.getItem('lite_agent_tg_token');
-    if (savedTgToken && !tgState.token) tgState.token = savedTgToken;
-    document.getElementById('cfg-tg-token').value = tgState.token;
+    // 服务端只回脱敏 Token，不能回填输入框（否则会把掩码当真实值提交）；
+    // 留空表示“沿用已保存的 Token”。
+    document.getElementById('cfg-tg-token').value = '';
     updateTgStatusUI();
 
     // sendWS 在未连接时会自动排队并在连接建立后补发，这里不再用 readyState 做前置判断：
@@ -2505,7 +2567,7 @@
     sendWS({ type: 'get_telegram_config' });
     requestMCPConfig();
   };
-  window.closeConfig = function() { closeOverlay(document.getElementById('config-modal')); };
+  window.closeConfig = function() { closeDialog(dialogById('config-modal')); };
 
   window.onProviderChange = function(el) {
     var p = (el && el.value) || document.getElementById('cfg-provider').value;
@@ -2529,9 +2591,10 @@
     localStorage.setItem('lite_agent_base_url', llmState.baseUrl);
     localStorage.setItem('lite_agent_model', llmState.model);
 
-    var tgToken = document.getElementById('cfg-tg-token').value.trim();
-    tgState.token = tgToken;
-    localStorage.setItem('lite_agent_tg_token', tgToken);
+    // Bot Token 不再写 localStorage：只保留在内存，随启动请求发给服务端。
+    // 顺手清掉旧版本可能留下的明文残留。
+    tgState.token = document.getElementById('cfg-tg-token').value.trim();
+    try { localStorage.removeItem('lite_agent_tg_token'); } catch (e) {}
 
     closeConfig();
 
@@ -2562,7 +2625,7 @@
 
   function updateConfigModalIfOpen() {
     var modal = document.getElementById('config-modal');
-    if (modal.style.display === 'flex') {
+    if (modal && modal.open) {
       document.getElementById('cfg-base-url').value = llmState.baseUrl || '';
       document.getElementById('cfg-model').value = llmState.model || '';
       document.getElementById('cfg-provider').value = llmState.provider || 'custom';
@@ -2578,11 +2641,10 @@
     var startBtn = document.getElementById('tg-start-btn');
     var stopBtn = document.getElementById('tg-stop-btn');
 
-    if (tgState.token && tokenInput.value === '') {
-      tokenInput.value = tgState.token;
-    }
+    // 不回填 Token：服务端返回的是脱敏值，回填后保存会把掩码当真实 Token 提交
+    tokenInput.placeholder = tgState.hasToken ? '已配置（留空则保持不变）' : '123456:ABC-DEF';
 
-    statusEl.style.display = 'flex';
+    statusEl.hidden = false;
     statusEl.className = 'telegram-status ' + tgState.status;
     if (tgState.status === 'running') {
       statusText.textContent = tgState.username ? '运行中 @' + tgState.username : '运行中';
@@ -2614,18 +2676,20 @@
   window.startTelegramBot = function() {
     var tokenInput = document.getElementById('cfg-tg-token');
     var token = tokenInput.value.trim();
-    if (!token) {
+    if (!token && !tgState.hasToken) {
       toast('请先输入 Telegram Bot Token', 'error');
       return;
     }
 
-    tgState.token = token;
-    localStorage.setItem('lite_agent_tg_token', token);
-
-    sendWS({
-      type: 'set_telegram_config',
-      telegram_config: { token: token, status: 'stopped', username: '', error: '' }
-    });
+    // 只有用户真的输入了新 Token 才回传；留空 = 沿用服务端已保存的 Token
+    if (token) {
+      tgState.token = token;
+      sendWS({
+        type: 'set_telegram_config',
+        telegram_config: { token: token, status: 'stopped', username: '', error: '' }
+      });
+      tokenInput.value = '';
+    }
 
     sendWS({ type: 'start_telegram_bot' });
 
@@ -2667,7 +2731,7 @@
       var l = document.getElementById('mcp-server-list');
       if (l) {
         l.innerHTML = '<div class="empty-state compact">配置加载超时，' +
-          '<span data-action="reload-mcp-config" role="button" tabindex="0" style="color:var(--accent);cursor:pointer">点击重试</span></div>';
+          '<span class="link-button" data-action="reload-mcp-config" role="button" tabindex="0">点击重试</span></div>';
       }
     }, 5000);
     sendWS({ type: 'get_mcp_config' });
@@ -2711,9 +2775,9 @@
         }
         toolsHtml = '<div class="mcp-tool-list" id="mcp-tools-' + i + '">' +
           '<div class="mcp-tool-toggle" data-action="toggle-mcp-tools" data-index="' + i + '" role="button" tabindex="0">' +
-          '<span class="mcp-tools-arrow" id="mcp-tools-arrow-' + i + '"><svg class="icon icon-10"><use href="#i-chevron-right"/></svg></span> 工具列表 (' + srv.tools.length + ')' +
+          '<span class="mcp-tools-arrow" id="mcp-tools-arrow-' + i + '"><svg class="icon icon-10" aria-hidden="true" focusable="false"><use href="#i-chevron-right"/></svg></span> 工具列表 (' + srv.tools.length + ')' +
           '</div>' +
-          '<div id="mcp-tools-body-' + i + '" style="display:none;">' + tHtml + '</div>' +
+          '<div id="mcp-tools-body-' + i + '" hidden>' + tHtml + '</div>' +
           '</div>';
       } else if (!disabled) {
         toolsHtml = '<div class="mcp-tool-list">' +
@@ -2732,8 +2796,8 @@
         '<span class="toggle-label">' + (disabled ? '禁用' : '启用') + '</span>' +
         '</label>' +
         '<div class="card-actions">' +
-        '<button data-action="show-mcp-form" data-index="' + i + '" title="编辑"><svg class="icon icon-12"><use href="#i-pencil"/></svg></button>' +
-        '<button class="btn-delete" data-action="delete-mcp-server" data-index="' + i + '" title="删除"><svg class="icon icon-12"><use href="#i-close"/></svg></button>' +
+        '<button type="button" data-action="show-mcp-form" data-index="' + i + '" title="编辑" aria-label="编辑 MCP 服务器"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></button>' +
+        '<button type="button" class="btn-delete" data-action="delete-mcp-server" data-index="' + i + '" title="删除" aria-label="删除 MCP 服务器"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></button>' +
         '</div>' +
         '</div>' +
         toolsHtml +
@@ -2752,8 +2816,8 @@
     var body = document.getElementById('mcp-tools-body-' + index);
     var arrow = document.getElementById('mcp-tools-arrow-' + index);
     if (!body || !arrow) return;
-    var open = body.style.display === 'block';
-    body.style.display = open ? 'none' : 'block';
+    var open = !body.hidden;
+    body.hidden = open;
     arrow.classList.toggle('rotated', !open);
     var listEl = document.getElementById('mcp-tools-' + index);
     if (listEl) listEl.classList.toggle('open', !open);
@@ -2767,14 +2831,14 @@
       document.getElementById('mcp-name').value = '';
       document.getElementById('mcp-command').value = '';
       document.getElementById('mcp-args').value = '';
-      document.getElementById('mcp-env-list').innerHTML = '';
+      document.getElementById('mcp-env-list').replaceChildren();
     } else {
       var srv = mcpState.servers[index];
       document.getElementById('mcp-form-title').textContent = '编辑 MCP 服务器';
       document.getElementById('mcp-name').value = srv.name || '';
       document.getElementById('mcp-command').value = srv.command || '';
       document.getElementById('mcp-args').value = (srv.args || []).join('\n');
-      document.getElementById('mcp-env-list').innerHTML = '';
+      document.getElementById('mcp-env-list').replaceChildren();
       if (srv.env) {
         var keys = Object.keys(srv.env);
         for (var i = 0; i < keys.length; i++) {
@@ -2782,11 +2846,11 @@
         }
       }
     }
-    openOverlay(modal, closeMCPServerForm);
+    openDialog(modal);
   };
 
   window.closeMCPServerForm = function() {
-    closeOverlay(document.getElementById('mcp-server-modal'));
+    closeDialog(dialogById('mcp-server-modal'));
   };
 
   window.addEnvRow = function(key, val) {
@@ -2794,10 +2858,10 @@
     var row = document.createElement('div');
     row.className = 'env-kv-row';
     row.innerHTML =
-      '<input type="text" placeholder="KEY" value="' + escHtml(key || '') + '">' +
+      '<input type="text" placeholder="KEY" aria-label="环境变量名" value="' + escHtml(key || '') + '">' +
       '<span class="kv-sep">=</span>' +
-      '<input type="text" placeholder="value" value="' + escHtml(val || '') + '" class="env-value">' +
-      '<button class="btn-del-env" data-action="remove-env-row"><svg class="icon icon-12"><use href="#i-close"/></svg></button>';
+      '<input type="text" placeholder="value" aria-label="环境变量值" value="' + escHtml(val || '') + '" class="env-value">' +
+      '<button type="button" class="btn-del-env" data-action="remove-env-row" aria-label="删除环境变量"><svg class="icon icon-12" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></button>';
     list.appendChild(row);
   };
 
@@ -2858,17 +2922,60 @@
   }
 
   // ========== TOAST ==========
+  // 通知放进 popover="manual" 容器：top layer 保证原生 <dialog> 打开时提示仍然可见，
+  // manual 模式又不会被误关。不支持 popover 的浏览器退化为普通 fixed 容器。
+  var toastRegionEl = null;
+
+  function getToastRegion() {
+    if (!toastRegionEl) toastRegionEl = document.getElementById('toast-region');
+    return toastRegionEl;
+  }
+
   function toast(msg, type) {
+    var region = getToastRegion();
+    if (!region) return;
+
     var el = document.createElement('div');
     el.className = 'toast ' + (type || '');
-    el.textContent = msg;
-    document.body.appendChild(el);
-    setTimeout(function() { el.remove(); }, 3000);
+    el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+
+    var text = document.createElement('span');
+    text.className = 'toast-text';
+    text.textContent = msg;
+
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'toast-close';
+    close.setAttribute('aria-label', '关闭通知');
+    close.textContent = '×';
+
+    el.appendChild(text);
+    el.appendChild(close);
+    region.appendChild(el);
+
+    if (typeof region.showPopover === 'function') {
+      try { if (!region.matches(':popover-open')) region.showPopover(); } catch (e) {}
+    }
+
+    var timer = setTimeout(remove, 4000);
+    function remove() {
+      clearTimeout(timer);
+      if (el.parentNode) el.parentNode.removeChild(el);
+      if (!region.children.length && typeof region.hidePopover === 'function') {
+        try { region.hidePopover(); } catch (e) {}
+      }
+    }
+    close.addEventListener('click', remove);
+    // 指针或键盘焦点停留在通知上时暂停自动消失
+    el.addEventListener('pointerenter', function () { clearTimeout(timer); });
+    el.addEventListener('pointerleave', function () { timer = setTimeout(remove, 2000); });
+    el.addEventListener('focusin', function () { clearTimeout(timer); });
+    el.addEventListener('focusout', function () { timer = setTimeout(remove, 2000); });
   }
 
   // ========== INIT ==========
   document.addEventListener('DOMContentLoaded', function() {
-    bindOverlayBackdrop();
+    bindDialogs();
     try {
       var saved = localStorage.getItem('lite_agent_sessions');
       if (saved) {
@@ -2898,10 +3005,26 @@
 
     var input = document.getElementById('input');
     input.addEventListener('keydown', onInputKey);
-    input.addEventListener('input', function() {
-      input.style.height = 'auto';
-      input.style.height = Math.min(input.scrollHeight, 160) + 'px';
-    });
+    // Safari 的确认键 keydown 可能早于 compositionend（WebKit bug 165004），记时间戳兜底
+    input.addEventListener('compositionend', function (e) { lastCompositionEndAt = e.timeStamp; });
+    // field-sizing 不支持的浏览器才需要 JS 兜底自适应高度
+    if (!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'))) {
+      input.addEventListener('input', function() {
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+      });
+    }
+
+    var inputForm = document.getElementById('input-form');
+    if (inputForm) {
+      inputForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        sendMessage();
+      });
+    }
+
+    // 移动端侧栏初始为关闭：设为 inert，避免 Tab 进入视口外的控件
+    setDrawerState(false);
 
     // 启动时落盘一次，之后由状态变更触发防抖写入
     persistSessions();
