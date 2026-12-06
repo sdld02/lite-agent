@@ -428,6 +428,12 @@ func main() {
 			if err := srv.Shutdown(shutdownCtx); err != nil {
 				fmt.Printf("关闭服务出错: %v\n", err)
 			}
+			// 兜底：os.Exit 不会等待其他 goroutine。若此刻仍有 Save 在写文件，
+			// 被强杀就会留下「原 .json 已消失、内容还在 .tmp」的孤儿文件，
+			// 重启后表现为会话从列表里消失。这里再等一下（超时后放弃）。
+			if store != nil {
+				store.Wait(shutdownCtx)
+			}
 			_ = lock.Release()
 			os.Exit(0)
 		}()
@@ -575,6 +581,12 @@ func main() {
 		saveSession()
 		if mgr := tools.GetMCPManager(); mgr != nil {
 			mgr.Shutdown()
+		}
+		// 兜底：等待仍在进行中的写盘完成，避免 os.Exit 打断造成会话文件丢失
+		if store != nil {
+			waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			store.Wait(waitCtx)
+			cancel()
 		}
 		os.Exit(0)
 	}()

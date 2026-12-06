@@ -189,7 +189,37 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.connMu.RUnlock()
 
 	// 关闭 HTTP 服务器
-	return s.httpServer.Shutdown(ctx)
+	err := s.httpServer.Shutdown(ctx)
+
+	// WebSocket 是 hijacked 连接，http.Server.Shutdown 不会等待它们收尾。
+	// 这里显式等待各连接内正在运行的对话 goroutine 退出：它们感知 ctx 取消后
+	// 会把本轮的 memory（含已显示但尚未 flush 的正文）落盘。
+	s.connMu.RLock()
+	handlers := make([]*ConnectionHandler, 0, len(s.conns))
+	for h := range s.conns {
+		handlers = append(handlers, h)
+	}
+	s.connMu.RUnlock()
+
+	for _, h := range handlers {
+		done := make(chan struct{})
+		go func(ch *ConnectionHandler) {
+			defer close(done)
+			ch.chatWg.Wait()
+		}(h)
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+
+	// 最后等所有进行中的写盘完成。超出 ctx 时限则放弃等待，
+	// 残留的 .tmp 会在下次启动时由 Store 的自愈逻辑捡回来。
+	if s.store != nil {
+		s.store.Wait(ctx)
+	}
+
+	return err
 }
 
 // handleUpgrade 处理 WebSocket 升级请求
