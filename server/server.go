@@ -55,6 +55,10 @@ type Server struct {
 	// 任务管理器（用于按 session 查询任务列表）
 	taskMgr *taskpkg.Manager
 
+	// 会话写者：同一会话同一时间只允许一个连接写入，
+	// 避免多个标签页各自持有整份内存副本、互相覆盖。
+	writerReg *sessionWriterRegistry
+
 	// 连接管理
 	connMu   sync.RWMutex
 	conns    map[*ConnectionHandler]struct{}
@@ -110,6 +114,7 @@ func NewServer(addr string, store *session.Store, registry *agentpkg.ToolRegistr
 		taskMgr:       taskMgr,
 		startTime:     time.Now(),
 		homeDir:       homeDir,
+		writerReg:     newSessionWriterRegistry(),
 		conns:         make(map[*ConnectionHandler]struct{}),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,

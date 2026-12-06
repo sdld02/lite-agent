@@ -274,14 +274,27 @@ func (h *ConnectionHandler) Run() {
 	}()
 
 	defer func() {
-		h.saveAllSessions()
+		// 先停掉在途回合，再落盘：
+		// 原顺序是「先保存 → 后 cancel/wait」，刷新页面时会把握手到一半的回合
+		// 当成最终状态写入，而被 cancel 掉的尾部内容再没有第二次保存机会。
 		h.cancelAllRunners()
-		h.cancel()       // 通知所有 goroutine 停止（heartbeat 等）
-		h.chatWg.Wait()  // 等待所有 runChat goroutine 退出，防止 send on closed channel
+		h.cancel() // 通知所有 goroutine 停止（heartbeat 等）
+
+		// 第一落：即使后续 wait 卡住、进程被 SIGKILL，已产生的输出也不会丢。
+		h.saveAllSessions()
+
+		// 等在途回合退出后再落一次，写入完整尾部（第二次必然比第一次更完整）。
+		h.chatWg.Wait() // 防止 send on closed channel
+		h.saveAllSessions()
+
 		close(h.outChan) // 关闭写队列，writeLoop 退出
 		<-writerDone     // 等待 writeLoop 完成，确保所有排队消息已写入
 		h.conn.Close()
 		h.server.removeConnection(h)
+		// 释放本连接持有的会话写权限，后续落盘不再引用它
+		if h.server.writerReg != nil {
+			h.server.writerReg.releaseAll(h)
+		}
 	}()
 
 	// 发送连接成功消息
@@ -377,6 +390,19 @@ func (h *ConnectionHandler) handleChat(sessionID string, content string) {
 	if runner == nil {
 		h.sendError(sessionID, "会话不存在: "+sessionID)
 		return
+	}
+
+	// 写者校验：同一会话同时只允许一个连接写入，
+	// 否则两个标签页会各持一份内存副本、互相覆盖。
+	if ok, stole, reason := h.server.writerReg.claim(sessionID, h); !ok {
+		h.sendError(sessionID, reason)
+		return
+	} else if stole {
+		// 从其他连接手里接管：本连接内存可能落后于磁盘，先对账
+		if fresh, why := h.reconcileRunnerWithDisk(runner); !fresh {
+			h.sendError(sessionID, why)
+			return
+		}
 	}
 
 	// 若存在待回答提问：用户直接输入的内容即为该提问的自然语言答案
@@ -657,6 +683,9 @@ func (h *ConnectionHandler) handleNewSession(clientSessionID string) {
 
 	log.Printf("[handleNewSession] server_id=%s, client_id=%s", sess.ID, clientSessionID)
 
+	// 新会话的写者就是当前连接
+	h.server.writerReg.claim(sess.ID, h)
+
 	info := sessionMetaToInfo(sess.Meta())
 	h.sendSessionMessage(sess.ID, ServerMessage{
 		Type:            MsgTypeSessionInfo,
@@ -672,6 +701,13 @@ func (h *ConnectionHandler) handleLoadSession(sessionID string) {
 		return
 	}
 
+	// 写者校验：加载不阻止查看。对方空闲时直接抢占（刷新/切标签页场景），
+	// 对方正在生成时本连接以只读方式加载，后续发消息会被拒绝。
+	claimOK, stole, claimReason := h.server.writerReg.claim(sessionID, h)
+	if !claimOK {
+		log.Printf("ℹ️  会话 %s 以只读方式加载：%s", sessionID, claimReason)
+	}
+
 	// 保存当前聚焦 session
 	if runner := h.getActiveRunner(); runner != nil {
 		h.saveRunnerSession(runner)
@@ -681,6 +717,11 @@ func (h *ConnectionHandler) handleLoadSession(sessionID string) {
 	existing := h.getRunner(sessionID)
 	if existing != nil {
 		// 已有 runner，直接切换焦点
+		if stole {
+			if fresh, why := h.reconcileRunnerWithDisk(existing); !fresh {
+				log.Printf("ℹ️  会话 %s 与磁盘存在分叉：%s", sessionID, why)
+			}
+		}
 		h.runnersMu.Lock()
 		h.activeSessionID = sessionID
 		h.runnersMu.Unlock()
@@ -735,6 +776,12 @@ func (h *ConnectionHandler) handleDeleteSession(sessionID string) {
 		return
 	}
 
+	// 写者校验：另一个窗口正在生成时不允许删除
+	if ok, _, reason := h.server.writerReg.claim(sessionID, h); !ok {
+		h.sendError(sessionID, reason)
+		return
+	}
+
 	// 如果有对应 runner，先取消并移除
 	h.runnersMu.Lock()
 	if runner, ok := h.runners[sessionID]; ok {
@@ -754,6 +801,7 @@ func (h *ConnectionHandler) handleDeleteSession(sessionID string) {
 		h.sendError(sessionID, fmt.Sprintf("删除会话失败: %v", err))
 		return
 	}
+	h.server.writerReg.release(sessionID, h)
 
 	h.sendSessionMessage(sessionID, ServerMessage{
 		Type:   MsgTypeSessionInfo,
@@ -799,6 +847,17 @@ func (h *ConnectionHandler) handleCancel(sessionID string) {
 	if runner == nil {
 		h.sendError(sessionID, "会话不存在: "+sessionID)
 		return
+	}
+
+	// 写者校验：取消会改写 memory 并落盘
+	if ok, stole, reason := h.server.writerReg.claim(sessionID, h); !ok {
+		h.sendError(sessionID, reason)
+		return
+	} else if stole {
+		if fresh, why := h.reconcileRunnerWithDisk(runner); !fresh {
+			h.sendError(sessionID, why)
+			return
+		}
 	}
 
 	// 存在待回答提问时也算「有任务在执行」，否则用户无法取消挂起的提问
@@ -956,8 +1015,40 @@ func (h *ConnectionHandler) writeLoop() {
 	}
 }
 
+// reconcileRunnerWithDisk 在抢占会话写权限后调用：把落后的内存副本与磁盘对齐。
+//
+// 场景：标签页 B 很早加载过会话，之后标签页 A 又写入了新消息。
+// 用户回到 B 发消息时会抢到写权限，但 B 的内存还是旧的——如果直接开新 turn，
+// 落盘时内容与磁盘分叉，仍会丢掉 A 的消息。
+//
+// 返回 false 表示两边各自都有新消息、无法安全合并，需要用户刷新页面。
+func (h *ConnectionHandler) reconcileRunnerWithDisk(runner *SessionRunner) (bool, string) {
+	disk, err := h.store.Load(runner.sess.ID)
+	if err != nil {
+		return true, "" // 新会话 / 文件不存在：保持内存
+	}
+	mem := runner.ag.GetMemory()
+	if len(mem) >= len(disk.Messages) {
+		return true, "" // 内存不落后
+	}
+	if session.IsStalePrefix(mem, disk.Messages) {
+		runner.ag.SetMemory(disk.Messages)
+		runner.sess.SetMessages(disk.Messages)
+		log.Printf("🔄 会话 %s 已从磁盘重新同步（%d → %d 条消息）",
+			runner.sess.ID, len(mem), len(disk.Messages))
+		return true, ""
+	}
+	return false, "该会话已在其他窗口更新，请刷新页面后再发送"
+}
+
 // saveRunnerSession 保存指定 runner 的会话
 func (h *ConnectionHandler) saveRunnerSession(runner *SessionRunner) {
+	// 写者校验：写权限已转移到其他连接（另一个标签页/设备）时，
+	// 本连接的整份内存副本已经落后，落盘会抹掉对方刚写入的消息。
+	if h.server != nil && h.server.writerReg != nil && !h.server.writerReg.isWriter(runner.sess.ID, h) {
+		log.Printf("⚠️  跳过保存会话 %s：写权限已转移到其他连接", runner.sess.ID)
+		return
+	}
 	runner.sess.SetMessages(runner.ag.GetMemory())
 	if err := h.store.Save(runner.sess); err != nil {
 		log.Printf("保存会话失败: %v", err)
@@ -969,6 +1060,10 @@ func (h *ConnectionHandler) saveAllSessions() {
 	h.runnersMu.RLock()
 	defer h.runnersMu.RUnlock()
 	for _, runner := range h.runners {
+		if h.server != nil && h.server.writerReg != nil && !h.server.writerReg.isWriter(runner.sess.ID, h) {
+			log.Printf("⚠️  跳过保存会话 %s：写权限已转移到其他连接", runner.sess.ID)
+			continue
+		}
 		runner.sess.SetMessages(runner.ag.GetMemory())
 		if err := h.store.Save(runner.sess); err != nil {
 			log.Printf("保存会话失败: %v", err)
@@ -1120,6 +1215,17 @@ func (h *ConnectionHandler) handleAnswerQuestion(sessionID string, questionID st
 	if runner == nil {
 		h.sendError(sessionID, "会话不存在: "+sessionID)
 		return
+	}
+
+	// 写者校验：回答提问会恢复执行并写 memory，必须持有写权限
+	if ok, stole, reason := h.server.writerReg.claim(sessionID, h); !ok {
+		h.sendError(sessionID, reason)
+		return
+	} else if stole {
+		if fresh, why := h.reconcileRunnerWithDisk(runner); !fresh {
+			h.sendError(sessionID, why)
+			return
+		}
 	}
 
 	pq := runner.getPendingQuestion()

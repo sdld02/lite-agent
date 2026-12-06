@@ -1,17 +1,21 @@
 package session
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"lite-agent/agent"
 )
 
 // Store 会话文件存储
@@ -77,9 +81,15 @@ func (s *Store) Save(session *Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 版本校验：磁盘上的快照比内存副本更新，说明别的连接/进程已经写入更新的内容，
-	// 此时用旧副本覆盖会造成「对话内容回退」，直接跳过。
-	if s.isDiskNewer(filePath, session.UpdatedAt) {
+	// 防回退校验（一次读盘同时完成两件事）：
+	//  1. 磁盘快照时间戳比内存新 → 别的连接/进程已经写过，跳过；
+	//  2. 内存消息是磁盘消息的「严格前缀」→ 这是旧副本，直接覆盖会把另一个
+	//     连接刚写入的尾部消息抹掉（表现为「重启后最后一段对话消失」）。
+	//
+	// 不能用 session.UpdatedAt 判断新旧：saveRunnerSession 保存前刚调过
+	// SetMessages，UpdatedAt 每次都会被刷成「现在」，时间戳校验形同虚设。
+	if skip, reason := s.checkStaleSnapshot(filePath, session); skip {
+		log.Printf("⚠️  跳过保存会话 %s：%s，拒绝回退覆盖", session.ID, reason)
 		return nil
 	}
 
@@ -105,25 +115,128 @@ func (s *Store) Save(session *Session) error {
 	return nil
 }
 
-// isDiskNewer 判断磁盘上已有的会话快照是否比给定时间更新（调用方需持有写锁）
-func (s *Store) isDiskNewer(filePath string, updatedAt string) bool {
-	if updatedAt == "" {
-		return false
+// checkStaleSnapshot 判断本次写入是否会造成「对话回退」，返回 true 表示应该放弃写入。
+// 调用方需持有 s.mu。
+//
+// 两类回退：
+//  1. 磁盘快照的 updated_at 比内存副本还新（别的进程/连接刚写过）；
+//  2. 内存消息是磁盘消息的严格前缀（本连接持有的还是旧副本，磁盘上已有更新的尾部）。
+//
+// 第 2 类是「重启/刷新后最后一段对话消失」的根因：每个 WebSocket 连接各有一份
+// 会话内存副本，关闭连接时 saveAllSessions 会整份覆盖文件，旧副本就会抹掉新消息。
+func (s *Store) checkStaleSnapshot(filePath string, session *Session) (bool, string) {
+	updatedAt, diskCount, ok := readDiskMeta(filePath)
+	if !ok {
+		return false, "" // 首次保存 / 旧格式 / 损坏文件：交给启动自愈处理，不阻断写入
 	}
+
+	if newerTimestamp(updatedAt, session.UpdatedAt) {
+		return true, fmt.Sprintf("磁盘快照更新（%s > %s）", updatedAt, session.UpdatedAt)
+	}
+
+	// 内存消息不比磁盘少：正常前进，无需读消息体
+	if len(session.Messages) >= diskCount {
+		return false, ""
+	}
+
+	// 只有「内存更短」这个罕见分支才读全文，确认它是不是磁盘的前缀
 	data, err := os.ReadFile(filePath)
 	if err != nil {
+		return false, ""
+	}
+	var disk Session
+	if err := json.Unmarshal(data, &disk); err != nil {
+		return false, ""
+	}
+	if IsStalePrefix(session.Messages, disk.Messages) {
+		return true, fmt.Sprintf("内存副本仅 %d 条，磁盘已有 %d 条且前者是后者前缀（旧连接副本）",
+			len(session.Messages), len(disk.Messages))
+	}
+	return false, ""
+}
+
+// readDiskMeta 只读会话文件头部的元数据：用流式解码器在遇到 messages 字段时
+// 立即返回，不把整个（可能上 MB 的）消息数组读进内存，也不扫描它。
+//
+// 会话 JSON 的字段顺序由结构体定义：version/id/created_at/updated_at/preview/
+// message_count/messages/pending_question。若旧文件顺序不同而无updated_at，
+// 返回 ok=false，调用方按「无信息」处理（宁可允许写入，也不阻断保存）。
+func readDiskMeta(filePath string) (updatedAt string, messageCount int, ok bool) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", 0, false
+	}
+	defer f.Close()
+
+	dec := json.NewDecoder(bufio.NewReader(f))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return "", 0, false
+	}
+
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return "", 0, false
+		}
+		key, _ := keyTok.(string)
+
+		switch key {
+		case "updated_at":
+			if err := dec.Decode(&updatedAt); err != nil {
+				return "", 0, false
+			}
+		case "message_count":
+			if err := dec.Decode(&messageCount); err != nil {
+				return "", 0, false
+			}
+		case "messages":
+			// 元数据已经读完，到此为止
+			return updatedAt, messageCount, updatedAt != ""
+		default:
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return "", 0, false
+			}
+		}
+	}
+	return updatedAt, messageCount, updatedAt != ""
+}
+
+// newerTimestamp 判断 a 是否严格晚于 b（RFC3339）；解析失败一律返回 false。
+func newerTimestamp(a, b string) bool {
+	if a == "" || b == "" {
 		return false
 	}
-	var old sessionMetaJSON
-	if err := json.Unmarshal(data, &old); err != nil || old.UpdatedAt == "" {
-		return false
-	}
-	oldT, err1 := time.Parse(time.RFC3339, old.UpdatedAt)
-	newT, err2 := time.Parse(time.RFC3339, updatedAt)
+	ta, err1 := time.Parse(time.RFC3339, a)
+	tb, err2 := time.Parse(time.RFC3339, b)
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	return oldT.After(newT)
+	return ta.After(tb)
+}
+
+// IsStalePrefix 判断 mem 是否为 disk 的严格前缀，即 mem 是个「还没收到后续消息」的旧副本。
+func IsStalePrefix(mem, disk []agent.Message) bool {
+	if len(mem) >= len(disk) {
+		return false
+	}
+	for i := range mem {
+		if !sameMessage(mem[i], disk[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameMessage 比较两条消息是否相同（用于前缀判定）。
+func sameMessage(a, b agent.Message) bool {
+	return a.Role == b.Role &&
+		a.Content == b.Content &&
+		a.ReasoningContent == b.ReasoningContent &&
+		a.ToolCallID == b.ToolCallID &&
+		reflect.DeepEqual(a.ToolCalls, b.ToolCalls) &&
+		reflect.DeepEqual(a.ToolResponse, b.ToolResponse)
 }
 
 // Wait 等待所有进行中的落盘操作完成，最多等到 ctx 到期。
