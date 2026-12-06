@@ -119,6 +119,10 @@ type ConnectionHandler struct {
 	// 追踪活跃的 runChat goroutine，确保关闭 outChan 前所有发送者已退出
 	chatWg sync.WaitGroup
 
+	// runDone 在 Run() 完全退出（含最后两次落盘）后关闭。
+	// Server.Shutdown 会等它，若不等，defer 里的第二次落盘会被 os.Exit 截断。
+	runDone chan struct{}
+
 	// 服务引用（用于状态查询等）
 	server *Server
 }
@@ -135,6 +139,7 @@ func newConnectionHandler(conn *websocket.Conn, srv *Server) *ConnectionHandler 
 		ctx:      ctx,
 		cancel:   cancel,
 		runners:  make(map[string]*SessionRunner),
+		runDone:  make(chan struct{}),
 		server:   srv,
 	}
 
@@ -295,6 +300,8 @@ func (h *ConnectionHandler) Run() {
 		if h.server.writerReg != nil {
 			h.server.writerReg.releaseAll(h)
 		}
+		// 最后的落盘已全部完成，可以通知 Shutdown 继续退出
+		close(h.runDone)
 	}()
 
 	// 发送连接成功消息
@@ -417,11 +424,18 @@ func (h *ConnectionHandler) handleChat(sessionID string, content string) {
 		return
 	}
 
-	// 异步执行 Agent
+	// 用户消息先入 memory 并立即落盘，再发起模型调用。
+	// 原先只有「本轮结束 / 首个工具调用 / 优雅关闭」三个落盘点，模型思考期间
+	// 进程若被硬杀（service restart 的 SIGKILL、崩溃、断电），这条刚输入的
+	// 消息就只存在于内存里，重启后从页面上消失。
+	runner.ag.AppendUserMessage(content)
+	h.saveRunnerSession(runner)
+
+	// 异步执行 Agent（userInput 已入 memory，传空避免重复追加）
 	h.chatWg.Add(1)
 	go func() {
 		defer h.chatWg.Done()
-		h.execTurn(runner, content, false)
+		h.execTurn(runner, "", false)
 	}()
 }
 

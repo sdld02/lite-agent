@@ -192,6 +192,12 @@ func (a *Agent) SetMemory(messages []Message) {
 	a.memory = messages
 }
 
+// AppendUserMessage 追加一条 user 消息。
+// 调用方在发起模型调用前先追加并落盘，保证进程被硬杀时用户输入不丢。
+func (a *Agent) AppendUserMessage(content string) {
+	a.memory = append(a.memory, Message{Role: "user", Content: content})
+}
+
 // AppendToolResult 追加一条 tool 消息（用户回答提问后恢复执行时使用）
 func (a *Agent) AppendToolResult(toolCallID, content string) {
 	a.memory = append(a.memory, Message{

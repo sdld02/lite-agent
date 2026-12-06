@@ -184,14 +184,26 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	// 关闭所有活跃连接
 	s.connMu.RLock()
+	handlers := make([]*ConnectionHandler, 0, len(s.conns))
 	for h := range s.conns {
 		h.cancelAllRunners()
 		h.cancel()
 		h.conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseGoingAway, "服务正在关闭"))
 		h.conn.Close()
+		handlers = append(handlers, h)
 	}
 	s.connMu.RUnlock()
+
+	// 等每个连接的 Run() 完全收尾：它的 defer 会在 cancel 之后再落一次盘。
+	// 不等的话，这次 save 可能刚建好 .tmp 就被 os.Exit 截断，
+	// 磁盘上就少了最后一条消息（现场会残留 0 字节 .tmp）。
+	for _, h := range handlers {
+		select {
+		case <-h.runDone:
+		case <-ctx.Done():
+		}
+	}
 
 	// 关闭 HTTP 服务器
 	err := s.httpServer.Shutdown(ctx)
@@ -199,13 +211,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// WebSocket 是 hijacked 连接，http.Server.Shutdown 不会等待它们收尾。
 	// 这里显式等待各连接内正在运行的对话 goroutine 退出：它们感知 ctx 取消后
 	// 会把本轮的 memory（含已显示但尚未 flush 的正文）落盘。
-	s.connMu.RLock()
-	handlers := make([]*ConnectionHandler, 0, len(s.conns))
-	for h := range s.conns {
-		handlers = append(handlers, h)
-	}
-	s.connMu.RUnlock()
-
 	for _, h := range handlers {
 		done := make(chan struct{})
 		go func(ch *ConnectionHandler) {
