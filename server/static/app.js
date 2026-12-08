@@ -182,7 +182,8 @@
 
   var TOOL_NAMES_ZH = {
     calculator: '计算器', system_info: '系统信息',
-    shell: '命令行', file_edit: '文件编辑', file_write: '文件写入',
+    shell: '命令行', shell_job: '后台任务',
+    file_edit: '文件编辑', file_write: '文件写入',
     file_diff: '文件对比', file_read: '文件读取',
     code_probe: '代码探查', code_stats: '代码统计',
     lsp: '代码智能', agent: '子Agent',

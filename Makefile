@@ -30,7 +30,7 @@ GREEN  := \033[0;32m
 CYAN   := \033[0;36m
 RESET  := \033[0m
 
-.PHONY: all build build-all clean help assets
+.PHONY: all build build-all reload clean help assets
 
 # 默认目标：构建当前平台
 all: build
@@ -41,6 +41,25 @@ build:
 	@mkdir -p $(BUILD_DIR)
 	go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME) $(MAIN_FILE)
 	@echo "$(GREEN)✅ 构建完成: $(BUILD_DIR)/$(APP_NAME)$(RESET)"
+
+## 构建并重启服务，让「正在运行的进程」用上新二进制
+##
+## 为什么单独需要这个目标：go build 是「写新文件 + rename」，磁盘上的
+## inode 换了，但已经运行的服务进程仍持有旧 inode，继续执行旧代码。
+## 只 build 不 restart，改动不会生效（可用 `lsof -p <pid> | grep txt`
+## 对比进程 inode 与磁盘 inode 验证）。
+##
+## ⚠️ 必须在外部终端执行：重启会终止正在运行的 agent 会话。
+##    请在 agent 之外的终端里跑，不要通过 agent 的 shell 工具调用。
+reload: build
+	@echo "$(CYAN)🔄 重启服务...$(RESET)"
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		launchctl kickstart -k gui/$$(id -u)/$(APP_NAME); \
+	else \
+		./$(BUILD_DIR)/$(APP_NAME) service restart; \
+	fi
+	@sleep 1
+	@echo "$(GREEN)✅ 已重启$(RESET)"
 
 ## 构建所有平台
 build-all:

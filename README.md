@@ -63,6 +63,8 @@ lite-agent/
 │   ├── lsp_tools.go                # LSP 工具包装
 │   ├── mcp_tools.go                # MCP 工具包装
 │   ├── shell.go                    # Shell 命令执行
+│   ├── shell_command.go            # 任务执行层（Job 注册表/文件输出/孤儿认领）
+│   ├── shell_job.go                # 后台任务管理工具（output/kill/list）
 │   ├── skill_tools.go              # Skill 工具注册
 │   ├── task_tools.go               # Task 工具注册
 │   ├── webfetch.go                 # 网页抓取 + AI 分析
@@ -283,7 +285,8 @@ type ToolResult struct {
 |------|------|
 | `calculator` | 纯 Go 实现的数学表达式求值器，支持 sin/cos/sqrt 等函数 |
 | `system_info` | 获取操作系统、架构、CPU 核心数等信息 |
-| `shell` | Shell 命令执行，支持安全白名单、超时后台化 |
+| `shell` | Shell 命令执行，支持 cwd/env/timeout_ms，超时自动转后台 |
+| `shell_job` | 后台任务管理：output 查询输出（支持增量）、kill 终止、list 列出 |
 
 ### 文件操作
 

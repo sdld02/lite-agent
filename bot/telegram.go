@@ -18,6 +18,7 @@ import (
 	"lite-agent/session"
 	"lite-agent/tools"
 	agentpkg "lite-agent/tools/agent"
+	taskpkg "lite-agent/tools/task"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -604,6 +605,8 @@ func (b *Bot) handleChat(chatID int64, text string) {
 	// 每次执行使用新的 context，注入 QuestionHandler
 	runner.ctx, runner.cancel = context.WithCancel(context.Background())
 	ctx := tools.SetQuestionHandler(runner.ctx, b.makeTelegramQuestionHandler(chatID, runner))
+	// 按 chat 隔离 shell 后台任务与任务列表（多用户时互不可见）
+	ctx = taskpkg.ContextWithSessionID(ctx, fmt.Sprintf("telegram:%d", chatID))
 	runner.mu.Unlock()
 
 	defer func() {
@@ -846,6 +849,7 @@ func (b *Bot) createRunner(chatID int64, sess *session.Session) *chatRunner {
 	ag.AddTool(tools.NewCalculatorTool())
 	ag.AddTool(tools.NewSystemInfoTool())
 	ag.AddTool(tools.NewShellToolUnsafe())
+	ag.AddTool(tools.NewShellJobTool())
 	ag.AddTool(tools.NewFileEditTool())
 	ag.AddTool(tools.NewFileWriteTool())
 	ag.AddTool(tools.NewFileDiffTool())
