@@ -145,6 +145,12 @@ func shellArgs(script string) []string {
 	return []string{"-c", script}
 }
 
+// killNeedsGrace 表示 killProcessGroup(pid, false) 是否能给进程「体面退出」的机会。
+//
+// Unix 上 SIGTERM 可以被捕获，进程有机会清理临时文件、刷盘、关闭连接，
+// 因此需要保留宽限期再升级到 SIGKILL。
+func killNeedsGrace() bool { return true }
+
 // signalName 把信号转成 SIGTERM 这种常见写法，比 Go 默认的 "terminated" 更直观。
 func signalName(sig syscall.Signal) string {
 	switch sig {

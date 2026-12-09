@@ -4,6 +4,7 @@ package tools
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -81,6 +82,24 @@ func isSessionLeader(pid int) bool {
 	return pid > 0
 }
 
+// consoleEncodingPrelude 在用户命令之前设置控制台输出编码。
+//
+// 背景：Windows 控制台默认代码页是 936(GBK)，PowerShell 会按这个代码页把
+// 字符串编码后写入 stdout。而 Go 侧是直接读文件字节、按 UTF-8 解释，于是
+// 所有中文都变成 "����"。这段 prelude 把控制台编码切到 UTF-8，使落盘内容
+// 本身就是合法 UTF-8 —— 比在 Go 侧猜编码更可靠，也不会破坏增量读取依赖的
+// 「文件字节偏移 == cursor」这一不变式（转码会改变字节长度）。
+//
+// 放在用户命令之前是安全的：$? / $LASTEXITCODE 的取值发生在整段脚本末尾，
+// 不会被这条语句污染。用 try/catch 包裹是因为在没有控制台的场景下
+// 设置 OutputEncoding 可能抛出 "句柄无效"，不能让命令因此失败。
+const consoleEncodingPrelude = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }\n"
+
+// shellUTF8Disabled 允许关闭上面的自动转码。
+// 少数场景需要原始字节：命令输出二进制（图片、压缩包）、或下游显式依赖 GBK。
+// 用环境变量而不是参数，避免为此膨胀工具签名。
+var shellUTF8Disabled = os.Getenv("LITE_SHELL_DISABLE_UTF8") == "1"
+
 var (
 	shellPathOnce sync.Once
 	shellPathVal  string
@@ -121,7 +140,11 @@ func wrapCommand(command, exitPath string) string {
 		sep = "\n\n"
 	}
 	ec := "$(if ($?) { if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 } } else { 1 })"
-	return command + sep + "$__la_ec = " + ec +
+	prelude := consoleEncodingPrelude
+	if shellUTF8Disabled || startsWithParamBlock(command) {
+		prelude = ""
+	}
+	return prelude + command + sep + "$__la_ec = " + ec +
 		"; Set-Content -LiteralPath " + psQuote(exitPath) +
 		" -Value $__la_ec -NoNewline -Encoding ascii"
 }
@@ -131,11 +154,35 @@ func psQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+// startsWithParamBlock 判断命令是否以 param(...) 块开头。
+//
+// PowerShell 要求 param 块必须是作用域内的第一条语句，在它前面插入任何语句
+// 都会让它失效。对这类命令只能放弃自动编码修正（中文可能乱码），
+// 否则会从「输出乱码」恶化成「命令直接跑不起来」。
+func startsWithParamBlock(cmd string) bool {
+	s := strings.TrimLeft(cmd, " \t\r\n")
+	if len(s) < 6 || !strings.EqualFold(s[:5], "param") {
+		return false
+	}
+	switch s[5] {
+	case '(', ' ', '\t', '\r', '\n':
+		return true
+	}
+	return false
+}
+
 // shellArgs 返回以命令字符串执行所需的 PowerShell 参数。
 // -NoProfile 避免用户 profile 干扰，-NonInteractive 避免意外阻塞等待输入。
 func shellArgs(script string) []string {
 	return []string{"-NoProfile", "-NonInteractive", "-Command", script}
 }
+
+// killNeedsGrace 表示 killProcessGroup(pid, false) 是否真能给进程「体面退出」的机会。
+//
+// Windows 的 taskkill 不带 /F 只是给窗口发 WM_CLOSE，控制台程序收不到也不处理，
+// 等宽限期没有任何意义，只会让每次 kill 白等 2 秒。因此这里直接返回 false，
+// 由 Kill 走「立即强制终止」路径。
+func killNeedsGrace() bool { return false }
 
 // exitInfo 从 cmd.Wait() 的返回值解析任务终态。
 // Windows 没有 POSIX 信号，被强制终止时由 exit code 体现。

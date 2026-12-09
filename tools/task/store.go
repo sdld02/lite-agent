@@ -81,6 +81,7 @@ func (s *FileTaskStore) Create(taskListID string, t Task) (string, error) {
 		return "", fmt.Errorf("create lock: %w", err)
 	}
 	if err := lock.Lock(); err != nil {
+		_ = lock.Close()
 		return "", fmt.Errorf("acquire lock: %w", err)
 	}
 	defer lock.Unlock() //nolint:errcheck
@@ -132,11 +133,21 @@ func (s *FileTaskStore) Update(taskListID, taskID string, updates map[string]int
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock, err := newFileLock(s.taskPath(taskListID, taskID))
+	// 锁独立的 .lock 文件，绝不能锁任务 JSON 本身。
+	//
+	// Windows 的 LockFileEx 是真字节锁：它会阻止其他句柄读写被锁区间。
+	// 锁住 1.json 之后，下面 s.Get() 的 os.ReadFile 和写入用的 os.WriteFile
+	// 都会失败（ERROR_LOCK_VIOLATION）；更糟的是 os.WriteFile 带 O_TRUNC，
+	// 即使报错文件也已经被截断成空 —— 既不可用又会丢数据。
+	//
+	// 改用 .lock 后，Update 与 Create/Delete 也终于共用同一把锁，
+	// 否则三者对同一份数据的写操作之间毫无互斥。
+	lock, err := newFileLock(s.lockPath(taskListID))
 	if err != nil {
 		return nil, fmt.Errorf("create task lock: %w", err)
 	}
 	if err := lock.Lock(); err != nil {
+		_ = lock.Close()
 		return nil, fmt.Errorf("acquire task lock: %w", err)
 	}
 	defer lock.Unlock() //nolint:errcheck
@@ -210,6 +221,7 @@ func (s *FileTaskStore) Delete(taskListID, taskID string) error {
 		return fmt.Errorf("create lock: %w", err)
 	}
 	if err := lock.Lock(); err != nil {
+		_ = lock.Close()
 		return fmt.Errorf("acquire lock: %w", err)
 	}
 	defer lock.Unlock() //nolint:errcheck

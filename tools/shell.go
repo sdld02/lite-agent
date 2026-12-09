@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -64,10 +65,18 @@ func (t *ShellTool) Name() string {
 }
 
 func (t *ShellTool) Description() string {
-	return "执行 shell 命令并返回输出结果。命令默认同步等待，超时后自动转入后台并返回 job_id，" +
+	desc := "执行 shell 命令并返回输出结果。命令默认同步等待，超时后自动转入后台并返回 job_id，" +
 		"之后可用 shell_job 查询输出或终止执行。" +
 		"长驻进程（开发服务器、监听任务）建议显式使用 mode=\"async\" 立即返回。" +
 		"注意：NEVER 使用 shell 执行 grep/rg/find 进行文件内容搜索，请使用专用的 grep 工具。"
+	if runtime.GOOS == "windows" {
+		// 底层是 PowerShell，与 cmd/bash 的习惯性写法差异很大，而且踩中后
+		// 大多是「静默不执行」而非报错，必须提前说清楚。
+		desc += "【Windows/PowerShell】多条命令用分号 ; 分隔，不要用 & —— PowerShell 里 & 是" +
+			"后台作业/调用操作符，会把前一条命令丢进后台而静默不执行；环境变量用 $env:NAME 而非 %NAME%；" +
+			"ver 等 cmd 内置命令不存在。"
+	}
+	return desc
 }
 
 func (t *ShellTool) Parameters() map[string]interface{} {

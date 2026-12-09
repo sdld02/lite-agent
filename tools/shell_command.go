@@ -100,6 +100,12 @@ type Job struct {
 
 	cmd  *exec.Cmd     // 仅当前 agent 进程创建的 job 有值；孤儿认领的 job 为 nil
 	done chan struct{} // 结束（exited/killed）时关闭
+
+	// killRequested 记录「我们主动发过终止信号」。
+	// 只有它能区分「被杀」与「自己失败退出」：Windows 上 taskkill /F 终端
+	// 只能体现为一个退出码（通常是 1），与业务代码自己的错误退出码完全同形，
+	// 无法从 cmd.Wait() 里分辨。
+	killRequested bool
 }
 
 // JobSnapshot 是 Job 的无锁快照，用于跨 goroutine 读取。
@@ -167,15 +173,42 @@ func (j *Job) Snapshot() JobSnapshot {
 func (j *Job) finish(werr error) {
 	status, code, signal := exitInfo(werr)
 
+	// 先确定这次结束是否由我们的终止信号导致。置位必须发生在信号发出【之前】，
+	// 否则进程可能在两者之间就结束，finish 会把它错记成自然退出。
+	j.mu.Lock()
+	if j.Status != JobRunning {
+		j.mu.Unlock()
+		return
+	}
+	killedByUs := j.killRequested
+	j.mu.Unlock()
+
 	// ExitPath 在 Job 构造后不再变更，无需加锁。
+	hasExitCode := false
 	if status == JobExited {
 		if ec, ok := readExitFile(j.ExitPath); ok {
-			code = ec
-		} else {
+			code, hasExitCode = ec, true
+		} else if !killedByUs {
 			// exit / exec 会跳过收尾语句，此时把 werr 的退出码补写进文件，
 			// 保证 agent 重启后被 recover 认领时能还原真实值，
 			// 而不是因为文件缺失被误判成 killed。
+			//
+			// 被我们终止时不写：这类进程本来就没跑完收尾语句，把
+			// kill 产生的退出码固化下来，只会让重启后的 recover
+			// 把它当正常退出（exit=1），把终止伪装成业务失败。
 			_ = os.WriteFile(j.ExitPath, []byte(strconv.Itoa(code)), 0o644)
+			hasExitCode = true
+		}
+	}
+
+	// 主动终止且命令没留下收尾记录 → 如实报 killed。
+	// 没有这一支，Windows 上每次 kill 都会被展示成
+	// 「任务在终止前已自然结束（exit=1）」。
+	if killedByUs && status == JobExited && !hasExitCode {
+		status = JobKilled
+		code = -1
+		if signal == "" {
+			signal = "terminated"
 		}
 	}
 
@@ -535,13 +568,24 @@ func (r *jobRegistry) Kill(id, owner string) (JobSnapshot, error) {
 			"（pid=%d 可能已被系统复用）。如需清理请按进程名使用系统工具", id, snap.Pid)
 	}
 
-	// 第一段：SIGTERM，给进程清理机会
-	_ = killProcessGroup(snap.Pid, false)
-	if !r.waitDone(j, killGracePeriod) {
-		// 第二段：SIGKILL
-		_ = killProcessGroup(snap.Pid, true)
-		r.waitDone(j, killHardWait)
+	// 先登记「这次终止由我们发起」，再发信号：顺序不能反，
+	// 否则进程可能在信号发出后、置位前就结束，finish 会把它记成自然退出。
+	j.mu.Lock()
+	j.killRequested = true
+	j.mu.Unlock()
+
+	if killNeedsGrace() {
+		// 第一段：SIGTERM，给进程清理临时文件、刷盘的机会
+		_ = killProcessGroup(snap.Pid, false)
+		if r.waitDone(j, killGracePeriod) {
+			return j.Snapshot(), nil
+		}
 	}
+
+	// 第二段：强制终止。Windows 直接走这里——taskkill 不带 /F 只是发 WM_CLOSE，
+	// 控制台程序收不到，等宽限期纯属浪费调用方的 2 秒。
+	_ = killProcessGroup(snap.Pid, true)
+	r.waitDone(j, killHardWait)
 
 	return j.Snapshot(), nil
 }

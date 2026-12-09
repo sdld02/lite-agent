@@ -133,22 +133,32 @@ deleteTask("3"):
 | 层级 | 机制 | 作用域 |
 |------|------|--------|
 | `sync.Mutex` | 进程内互斥 | 同一个 Go 进程内的 goroutine |
-| `syscall.Flock(LOCK_EX)` | 进程间互斥 | 多个 Agent 进程共享同一任务列表 |
+| `Flock(LOCK_EX\|LOCK_NB)`（Unix）/ `LockFileEx`（Windows） | 进程间互斥 | 多个 Agent 进程共享同一任务列表 |
 
-`fileLock` 封装：
+**两个平台统一采用「非阻塞尝试 + 指数退避」**：1ms 起步、翻倍增长、上限 100ms，
+最多重试 50 次（累计约 4.4s），超时返回 `errLockTimeout`。
+
+不能用阻塞式 `LOCK_EX`：调用方（Create/Update/Delete）都是**先持 `s.mu` 再拿文件锁**，
+文件锁一旦永久阻塞，`s.mu` 就永远不会释放，整个任务系统彻底死锁。加了重试上限后，
+最坏情况只是这一次操作失败。
+
+`fileLock` 封装（平台差异只在 `tryLock`）：
 
 ```go
-type fileLock struct { f *os.File }
+type fileLock struct{ f *os.File }
 
-func newFileLock(path string) (*fileLock, error) {
-    // O_CREATE 保证锁文件一定存在
-    f, _ := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
-    return &fileLock{f: f}, nil
-}
+// 两平台共用：指数退避重试一个非阻塞加锁动作
+func lockWithRetry(try func() (bool, error)) error
 
-func (l *fileLock) Lock() error   { return syscall.Flock(int(l.f.Fd()), syscall.LOCK_EX) }
-func (l *fileLock) Unlock() error { defer l.f.Close(); return syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN) }
+func (l *fileLock) Lock() error  { return lockWithRetry(l.tryLock) } // 超时返回 errLockTimeout
+func (l *fileLock) Unlock() error                                    // 解锁后关闭句柄
+func (l *fileLock) Close() error                                     // 幂等；Lock 失败时也必须调用
 ```
+
+**锁文件必须与数据文件分离**：`Create`/`Update`/`Delete` 一律锁 `{taskListId}/.lock`，
+绝不能锁 `N.json` 本身。Windows 的 `LockFileEx` 会拒绝其他句柄读写被锁区间，锁住
+数据文件会导致随后的 `os.ReadFile`/`os.WriteFile` 全部失败（`ERROR_LOCK_VIOLATION`）；
+而 `os.WriteFile` 带 `O_TRUNC`，即使写失败文件也已先被截断成空 —— 既不可用又会丢数据。
 
 ---
 

@@ -6,6 +6,9 @@ import (
 	"os"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
 )
 
 // FileReadInput 输入参数
@@ -341,8 +344,8 @@ func isLikelyGBK(data []byte) bool {
 // decodeContent 根据编码解码内容
 func decodeContent(data []byte, encoding string) string {
 	switch encoding {
-	case "gbk":
-		return decodeGBK(data)
+	case "gbk", "gb2312", "gb18030", "cp936", "x-gbk":
+		return decodeSimplifiedChinese(data, encoding)
 	case "utf-16le", "utf-16be":
 		// 简单回退：尝试UTF-8解码，失败则用latin-1
 		return decodeFallback(data)
@@ -354,42 +357,26 @@ func decodeContent(data []byte, encoding string) string {
 	}
 }
 
-// decodeGBK GBK转UTF-8的简化实现
-func decodeGBK(data []byte) string {
-	// 实际项目中应使用 golang.org/x/text/encoding/simplifiedchinese
-	// 这里提供一个基本实现，真正使用时替换为完整的GBK解码器
-	var buf strings.Builder
-	for i := 0; i < len(data); i++ {
-		b := data[i]
-		if b < 0x80 {
-			buf.WriteByte(b)
-			continue
-		}
-		if i+1 < len(data) && b >= 0x81 && b <= 0xFE {
-			next := data[i+1]
-			if (next >= 0x40 && next <= 0x7E) || (next >= 0x80 && next <= 0xFE) {
-				// GBK -> UTF-8 简单映射（不完整，生产环境需用完整表）
-				r := gbkToRune(b, next)
-				buf.WriteRune(r)
-				i++
-				continue
-			}
-		}
-		// 无效字节，用替换字符
-		buf.WriteRune('\uFFFD')
+// decodeSimplifiedChinese 用完整的 GBK / GB18030 码表把中文编码转成 UTF-8。
+//
+// 历史问题：这里曾是一个手写的「简化实现」，gbkToRune 无论输入什么都返回
+// U+FFFD，于是任何 GBK 文件读出来都是乱码 —— 界面上表现为「encoding=gbk
+// 参数不生效」。x/text 的码表是完整的，而 GB18030 是 GBK 的超集，用它解码
+// GBK 数据同样正确，所以统一走这里。
+func decodeSimplifiedChinese(data []byte, encoding string) string {
+	var t transform.Transformer
+	if encoding == "gb18030" {
+		t = simplifiedchinese.GB18030.NewDecoder()
+	} else {
+		t = simplifiedchinese.GBK.NewDecoder()
 	}
-	return buf.String()
-}
-
-// gbkToRune 简化的GBK到Unicode映射（仅覆盖常用区）
-func gbkToRune(hi, lo byte) rune {
-	// 实际应使用完整GBK码表，这里做基础映射
-	// 对于非ASCII的GBK字符，尝试计算Unicode码点
-	// 这不是完整实现，生产环境应使用 golang.org/x/text/encoding
-	code := (uint16(hi) << 8) | uint16(lo)
-	_ = code
-	// 返回替换字符表示无法完整解码
-	return '\uFFFD'
+	out, _, err := transform.Bytes(t, data)
+	if err != nil && len(out) == 0 {
+		// 整段一个合法字符都解不出来，基本只发生在把二进制文件当文本读时。
+		// 退回 latin-1 至少保证字节不丢（每个字节一一对应一个字符）。
+		return decodeLatin1(data)
+	}
+	return string(out)
 }
 
 // decodeFallback 回退解码
